@@ -47,6 +47,16 @@ def reset_chat_manager():
         _mgr._instance._tasks.clear()
         _mgr._instance._cancel_events.clear()
         _mgr._instance = None  # type: ignore[union-attr]
+    from services.agent.chat.manager import _instance
+    _instance = None  # type: ignore[misc]
+    yield
+    # Limpiar después del test
+    from services.agent.chat.manager import _instance as inst
+    if inst is not None:
+        inst._sessions.clear()
+        inst._hubs.clear()
+        inst._tasks.clear()
+        inst._cancel_events.clear()
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -464,7 +474,7 @@ class TestChatSessionManager:
 
 
 class TestInterrupt:
-    """Verifica el comportamiento del sistema ante una interrupción de generación."""
+    """Verifica que el manejo de interrupción respeta el contrato."""
 
     @pytest.mark.asyncio
     async def test_interrupt_changes_status(self):
@@ -549,7 +559,7 @@ class TestInterrupt:
 
 
 class TestReconnection:
-    """Verifica que reconectar con el mismo session_id restaure el estado de la sesión."""
+    """Verifica que reconectar con mismo session_id restaura el hilo."""
 
     @pytest.mark.asyncio
     async def test_reconnection_restores_session(self):
@@ -676,6 +686,9 @@ class TestWebSocketAuth:
                 result = await _verify_token(token)
                 assert result is not None
                 assert result["sub"] == "42"
+            result = await _verify_token(token)
+            assert result is not None
+            assert result["sub"] == "42"
 
         asyncio.run(test())
 
@@ -4930,3 +4943,4 @@ class TestDeterministicBucketBlocker:
         # async_get debe despertar y retornar None
         result = await bucket.async_get()
         assert result is None, "async_get debe retornar None tras close"
+        assert len(m1._sessions) == 0

@@ -41,12 +41,14 @@ def _get_jwt_secret() -> str:
     configurada, la conexión será rechazada. Seguridad por diseño.
     """
     import os
+
     secret = os.getenv("JWT_SECRET_KEY")
     if not secret:
         raise ValueError(
             "JWT_SECRET_KEY no está configurada. "
             "El WebSocket de chat no puede autenticar conexiones."
         )
+
     return secret
 
 
@@ -63,11 +65,13 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
       1. El token JWT es criptográficamente válido (firma + expiración).
       2. El usuario referido por ``sub`` existe en la base de datos.
       3. El usuario está activo (no deshabilitado).
-
-    Devuelve None si alguna validación falla.
     """
     try:
         from jose import jwt
+        from sqlmodel import Session, select
+
+        from services.api.database import get_sql_engine
+        from services.api.models import User
 
         secret = _get_jwt_secret()
         payload = jwt.decode(
@@ -81,47 +85,31 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
             logger.warning("Token JWT válido pero sin sub (user_id)")
             return None
 
-        # Verificar que el usuario existe y está activo en la base de datos
         try:
-            from sqlmodel import Session, select
-            from services.api.database import get_sql_engine
-            from services.api.models import User
-
-            # Convertir a int porque User.id es int (no str) en el modelo
             user_id_int = int(raw_sub)
-
-            engine = get_sql_engine()
-            with Session(engine) as db_session:
-                statement = select(User).where(User.id == user_id_int)
-                user = db_session.exec(statement).first()
-
-                if user is None:
-                    logger.warning(
-                        "Token JWT válido pero usuario no existe"
-                    )
-                    return None
-
-                if hasattr(user, "is_active") and not user.is_active:
-                    logger.warning(
-                        "Token JWT válido pero usuario inactivo"
-                    )
-                    return None
         except (ValueError, TypeError):
-            # sub no es un entero convertible — token mal formado
             logger.warning("Token JWT con sub no numérico")
             return None
-        except Exception:
-            # Si la base de datos no está disponible, conexión rechazada
-            logger.warning("No se pudo verificar usuario en DB — conexión rechazada")
-            return None
+
+        engine = get_sql_engine()
+        with Session(engine) as db_session:
+            statement = select(User).where(User.id == user_id_int)
+            user = db_session.exec(statement).first()
+
+            if user is None:
+                logger.warning("Token JWT válido pero usuario no existe")
+                return None
+
+            if hasattr(user, "is_active") and not user.is_active:
+                logger.warning("Token JWT válido pero usuario inactivo")
+                return None
 
         return payload
+
     except ValueError:
-        # JWT_SECRET_KEY no configurada
         logger.error("Error de configuración JWT: secreto no disponible")
         return None
     except Exception:
-        # Token inválido (firma, expiración, formato)
         logger.warning("Token JWT inválido o expirado")
         return None
 
@@ -193,6 +181,8 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         )
     except Exception as exc:
         logger.warning("Error al enviar snapshot inicial: %s", exc)
+    except Exception:
+        pass
 
     # ── Tarea de fondo: drenar cola pub/sub hacia WebSocket ──────────
     async def _drain_queue() -> None:
@@ -269,7 +259,8 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                 continue
 
             if event == "user_message":
-                text = data.get("text", "").strip()
+                text = data.get("text", "")
+
                 if not isinstance(text, str):
                     await websocket.send_text(
                         json.dumps({
@@ -278,6 +269,9 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                         })
                     )
                     continue
+
+                text = text.strip()
+
                 if len(text) > 50_000:
                     await websocket.send_text(
                         json.dumps({
@@ -286,12 +280,14 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                         })
                     )
                     continue
+
                 if text:
                     await manager.handle_user_message(session_id, text)
 
             elif event == "interrupt_requested":
-                new_input = data.get("new_input", "").strip()
-                if new_input is not None and not isinstance(new_input, str):
+                new_input = data.get("new_input", "")
+
+                if not isinstance(new_input, str):
                     await websocket.send_text(
                         json.dumps({
                             "event": "error",
@@ -299,13 +295,14 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                         })
                     )
                     continue
+
+                new_input = new_input.strip()
+
                 if new_input:
                     await manager.handle_interrupt(session_id, new_input)
                 else:
-                    # Interrupción sin redirección — solo parar la
-                    # generación y preservar el parcial mostrado, sin
-                    # crear un mensaje de usuario espurio en el historial.
                     await manager.stop_generation_only(session_id)
+
             else:
                 await websocket.send_text(
                     json.dumps({
@@ -313,6 +310,7 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                         "data": {"message": f"Evento desconocido: {event}"},
                     })
                 )
+
 
     except WebSocketDisconnect:
         logger.info(

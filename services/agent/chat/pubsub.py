@@ -9,6 +9,11 @@ A diferencia del bus global de notificaciones SSE, aquí hay un canal
 por sesión de chat. No hay buffer circular: los tokens no se persisten
 para replay — el histórico de mensajes se envía como session_snapshot
 al reconectar.
+
+Patrón idéntico a SSEManager (Parte 1) pero:
+  - Un canal por sesión, no un único bus global.
+  - Sin buffer circular (los tokens no se persisten para replay —
+    el histórico de mensajes se envía como session_snapshot al reconectar).
 """
 
 from __future__ import annotations
