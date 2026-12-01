@@ -130,58 +130,78 @@
 - `TestWireFormat` (7), `TestChatSessionState` (7), `TestChatSessionPubSub` (5), `TestChatSessionManager` (4), `TestInterrupt` (3), `TestReconnection` (2), `TestWebSocketAuth` (3), `TestUserMessageFlow` (2), `TestSingleton` (2).
 >>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 
-### OWASP Top 10 Security Audit & Server Hardening (2026-11-27)
+### OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
 
-**✅ COMPLETADO — Auditoría completa de seguridad OWASP Top 10 con endurecimiento del servidor y corrección de vulnerabilidades críticas.**
+**✅ COMPLETADO — Auditoría completa de seguridad OWASP Top 10 con endurecimiento del servidor + revisión extendida. 23 vulnerabilidades corregidas en total.**
 
 **Documentos generados:**
-- `secure-ai-applications.md` — Reporte OWASP Top 10 completo con 10 categorías evaluadas × 3 lanes (backend, frontend, agente)
+- `secure-ai-applications.md` — Reporte OWASP Top 10 completo (10 categorías × 3 lanes: backend, frontend, agente) con correcciones 4.1-4.20
 - `docs/security/server-hardening.md` — Documento de endurecimiento del servidor con evidencia reproducible
-- `tests/security/test_cors.py` — Tests de CORS restringido (A05)
-- `tests/security/test_agent_auth.py` — Tests de auth en endpoints del agente (A01)
-- `tests/security/test_env_permissions.py` — Tests de permisos de archivos (A02)
-- `tests/security/test_redis_not_exposed.py` — Tests de Redis no expuesto (A05)
-- `tests/security/test_jwt_no_fallback.py` — Tests de JWT sin fallback hardcodeado (A02)
 
-**Vulnerabilidades críticas identificadas y corregidas (4):**
+**Vulnerabilidades corregidas (23 en total):**
 
-| OWASP | Vulnerabilidad | Corrección | Evidencia |
-|-------|---------------|------------|-----------|
-| A01/A07 | Agent endpoints sin autenticación (3 endpoints) | `Depends(get_current_user)` en `services/agent/routes.py` | 468 tests pass |
-| A02 | JWT secret hardcodeado en `chat_ws.py` | Eliminado fallback `"dev-secret-key-change-in-production"` | 468 tests pass |
-| A02 | `.env` world-readable (666) | `chmod 600 .env` | `stat -c '%a' .env` → 600 |
-| A05 | CORS `allow_origins=["*"]` | Whitelist de 4 orígenes | 468 tests pass |
-| A05 | Redis expuesto en `0.0.0.0:6379` | Sin puertos en docker-compose + `docker stop` | `ss -tlnp \| grep 6379` → vacío |
+| # | OWASP | Vulnerabilidad | Corrección |
+|---|-------|---------------|------------|
+| 1 | A05 | CORS `allow_origins=["*"]` (API principal) | Whitelist de 4 orígenes |
+| 2 | A02 | JWT secret hardcodeado en `chat_ws.py` | Eliminado fallback `"dev-secret-key"` |
+| 3 | A02 | `.env` world-readable (666) | `chmod 600 .env` |
+| 4 | A01/A07 | Agent endpoints sin auth (3 endpoints) | `Depends(get_current_user)` |
+| 5 | A05 | Redis expuesto en `0.0.0.0:6379` | Puertos eliminados en docker-compose |
+| 6 | A05 | SSH PermitRootLogin=yes | `PermitRootLogin no` |
+| 7 | A05 | Sin firewall | iptables INPUT DROP por defecto |
+| 8 | A05 | SSH sin rate limiting | iptables rate limit (6/60s) |
+| 9 | A01/A05 | Sin usuario dedicado | `healthcore-ops` (uid=999) creado |
+| 10 | A02 | Project root permisos 777 | `chmod 750 .` |
+| 11 | A05 | Redis container sin restart | `docker stop healthcore-redis` |
+| 12 | A01/A07 | Agent endpoints sin role | `require_role("admin", "manager")` |
+| 13 | A05 | Redis sin requirepass | `--requirepass` condicional |
+| 14 | A01/A07 | Frontend sin role guard | AuthGuard con `ADMIN_ROUTES`/`STAFF_ROUTES` |
+| 15 | A07 | Tests no ejecutables | 24 tests reescritos (TestClient, sin sudo) |
+| 16 | A01 | OpenAPI /docs sin restricción | `/docs` env-gated |
+| 17 | A01 | RFP: 6/8 endpoints sin auth | `Depends(get_current_user)` |
+| 18 | A01 | Knowledge API sin auth | `Depends(get_current_user)` |
+| 19 | A01 | RAG API (3 endpoints) sin auth | `Depends(get_current_user)` |
+| 20 | A01/A05 | Incidents API sin auth (9 endpoints) + CORS `["*"]` | Nuevo `auth.py` + whitelist |
+| 21 | A05 | Flower sin REDIS_PASSWORD | Variable agregada al environment |
+| 22 | A01 | Tasks route sin auth | `Depends(get_current_user)` |
+| 23 | A07 | Frontend roles inconsistentes | `/rfp`, `/telemetry` como STAFF_ROUTES |
 
 **Endurecimiento del servidor (6 medidas):**
+- `PermitRootLogin no` — ✅ `grep PermitRootLogin /etc/ssh/sshd_config` → `no`
+- Usuario `healthcore-ops` (uid=999) — ✅ `id healthcore-ops`
+- Firewall iptables (INPUT DROP, solo SSH:2222 desde internet) — ✅ Activo
+- SSH rate limiting (6 conexiones/60s) — ✅ Reglas iptables 13-14
+- Project root permisos 750 — ✅ `stat -c '%a' .` → 750
+- Reglas firewall persistentes — ✅ Guardadas en `/etc/iptables.rules`
 
-| Medida | Estado | Verificación |
-|--------|--------|-------------|
-| `PermitRootLogin no` | ✅ Aplicado | `grep PermitRootLogin /etc/ssh/sshd_config` → `no` |
-| Usuario `healthcore-ops` (uid=999) | ✅ Creado | `id healthcore-ops` |
-| Firewall iptables (solo SSH:2222 desde internet) | ✅ Activo | `sudo iptables -L INPUT -n` |
-| SSH rate limiting (6 conexiones/60s) | ✅ Activo | Reglas iptables 13-14 |
-| Project root permisos 750 | ✅ Aplicado | `stat -c '%a' .` → 750 |
-| Reglas firewall persistentes | ✅ Guardadas | `/etc/iptables.rules` |
+**Tests:**
+- Tests de seguridad: **24 passed, 1 skip** (firewall condicional)
+- Suite completa: **492 passed, 1 skip, 0 failures** — sin regresiones
 
-**Tests:** 477 tests pasan, 0 fallan, 7 skipped (9 nuevos tests de seguridad incluidos).
-
-**Archivos creados/modificados:**
+**Archivos creados/modificados (oleada completa):**
 | Archivo | Acción | Descripción |
 |---------|--------|-------------|
-| `secure-ai-applications.md` | ✅ Creado | Reporte OWASP Top 10 + correcciones (724 líneas) |
-| `docs/security/server-hardening.md` | ✅ Creado | Documento de endurecimiento del servidor |
-| `docs/security/__init__.py` | ✅ Creado | Init del paquete security |
-| `tests/security/__init__.py` | ✅ Creado | Init del paquete tests/security |
-| `tests/security/test_cors.py` | ✅ Creado | Tests de CORS (A05) |
-| `tests/security/test_agent_auth.py` | ✅ Creado | Tests de auth en agente (A01) |
-| `tests/security/test_env_permissions.py` | ✅ Creado | Tests de permisos (A02) |
-| `tests/security/test_redis_not_exposed.py` | ✅ Creado | Tests de Redis (A05) |
-| `tests/security/test_jwt_no_fallback.py` | ✅ Creado | Tests de JWT (A02) |
+| `secure-ai-applications.md` | ✅ Modificado | Reporte OWASP + 20 correcciones documentadas |
+| `docs/security/server-hardening.md` | ✅ Creado | Endurecimiento del servidor |
+| `services/incidents-api/auth.py` | ✅ **NUEVO** | Validación JWT ligera |
+| `services/incidents-api/routes/incidents.py` | ✅ Modificado | Auth en 9 endpoints |
+| `services/incidents-api/main.py` | ✅ Modificado | CORS whitelist |
+| `services/api/routes/rfp.py` | ✅ Modificado | Auth en 6 endpoints |
+| `services/api/routes/knowledge.py` | ✅ Modificado | Auth + import duplicado eliminado |
+| `services/api/routes/rag.py` | ✅ Modificado | Auth en 3 endpoints |
+| `services/api/routes/tasks.py` | ✅ Modificado | Auth en GET /tasks/{task_id} |
 | `services/api/main.py` | ✅ Modificado | CORS whitelist + docs env-gated |
 | `services/api/routes/chat_ws.py` | ✅ Modificado | JWT sin fallback hardcodeado |
-| `services/agent/routes.py` | ✅ Modificado | Auth JWT en 3 endpoints |
-| `docker-compose.yml` | ✅ Modificado | Redis sin puertos expuestos |
+| `services/agent/routes.py` | ✅ Modificado | Auth JWT + `require_role()` |
+| `docker-compose.yml` | ✅ Modificado | Redis sin puertos + REDIS_PASSWORD en flower |
+| `uis/backoffice/components/AuthGuard.tsx` | ✅ Modificado | Roles consistentes |
+| `tests/security/conftest.py` | ✅ **NUEVO** | sys.path para TestClient |
+| `tests/security/test_agent_auth.py` | ✅ Creado/Modificado | 8 tests de rol |
+| `tests/security/test_cors.py` | ✅ Creado/Modificado | 4 tests CORS |
+| `tests/security/test_env_permissions.py` | ✅ Creado | 4 tests permisos |
+| `tests/security/test_redis_not_exposed.py` | ✅ Creado/Modificado | 3 tests Redis |
+| `tests/security/test_jwt_no_fallback.py` | ✅ Creado/Modificado | 3 tests JWT + require_role |
+| `tests/security/test_redis_config.py` | ✅ **NUEVO** | 3 tests config Redis |
 
 ---
 
@@ -234,6 +254,49 @@
 **Limitaciones conocidas**: `ChatSessionManager` en memoria — las sesiones se pierden al reiniciar el servidor. Broadcast O(n) funciona para pocos suscriptores por sesión (supervisor + staff). Historial sin persistencia en base de datos.
 
 ---
+
+### OWASP Top 10 Security Audit — Fase 2: Role Control, Redis Auth, Frontend Guards & Tests (2026-12-01)
+
+**✅ COMPLETADO — 5 vulnerabilidades corregidas, todos los tests de seguridad habilitados y pasando.**
+
+**Resumen**: Se revisaron 5 errores reportados del documento `secure-ai-applications.md` y se implementaron correcciones:
+
+| # | Vulnerabilidad | Corrección | Archivos modificados |
+|---|---------------|------------|---------------------|
+| 1 | Endpoints del agente no verifican rol del usuario | `require_role("admin", "manager")` como dependencia FastAPI | `services/api/security.py`, `services/agent/routes.py` |
+| 2 | Frontend no protege rutas por rol | `ADMIN_ROUTES` y `STAFF_ROUTES` en AuthGuard + banner de error | `uis/backoffice/components/AuthGuard.tsx`, `uis/backoffice/app/page.tsx` |
+| 3 | Redis sin autenticación | `--requirepass` condicional en docker-compose | `docker-compose.yml` |
+| 4 | Redis password no propagada a servicios | `REDIS_PASSWORD` en environment de backend, incidents, flower, celery-worker | `docker-compose.yml`, `services/celery_app.py` |
+| 5 | Tests de seguridad no ejecutables | Reescritos con TestClient, sin sudo, con seed de usuarios en TinyDB | 7 archivos (tests + conftest) |
+
+**Detalles técnicos**:
+- `require_role(*roles)` devuelve una función de dependencia FastAPI que llama a `get_current_user` primero, luego verifica `current_user.role not in roles` y lanza 403 FORBIDDEN si no coincide.
+- `AuthGuard.tsx` define dos arrays de rutas protegidas: `ADMIN_ROUTES` (rfp, telemetry, incidents-manager) y `STAFF_ROUTES` (compliance, incidents, reporting, suppliers, knowledge, inventory). Redirección con `?error=role_required_*`.
+- Redis ahora solo acepta conexiones con contraseña cuando `REDIS_PASSWORD` está definida en el entorno. `services/celery_app.py` auto-inyecta la password en `REDIS_URL`.
+- Tests: `conftest.py` nuevo con ajuste de `sys.path`, eliminado `__init__.py` que shadoweaba el módulo `security` de la API.
+
+**Tests**:
+| Suite | Resultado |
+|-------|-----------|
+| `tests/security/` (24 tests) | ✅ 24 pass, 1 skip (firewall) |
+| Suite completa root | ✅ 492 pass, 1 skip, 0 failures |
+| API service tests | ✅ Sin regresiones |
+
+**Archivos modificados** (10):
+- `services/api/security.py` — Añadido `require_role()`
+- `services/agent/routes.py` — Cambiado `get_current_user` → `require_role("admin", "manager")`
+- `uis/backoffice/components/AuthGuard.tsx` — Role-based route protection
+- `uis/backoffice/app/page.tsx` — Error banner para role denials
+- `docker-compose.yml` — Redis `--requirepass` condicional + REDIS_PASSWORD en servicios
+- `services/celery_app.py` — Auto-inyección de password en REDIS_URL
+- `tests/security/conftest.py` — NUEVO: sys.path para app FastAPI
+- `tests/security/test_agent_auth.py` — Reescrito: 8 tests con TestClient + seed users
+- `tests/security/test_cors.py` — Reescrito: 4 tests con TestClient
+- `tests/security/test_redis_not_exposed.py` — Sin sudo en tests principales
+- `tests/security/test_jwt_no_fallback.py` — Añadido test_require_role_exists
+- `tests/security/test_redis_config.py` — NUEVO: requirepass + propagación
+- `tests/security/__init__.py` — Eliminado (shadow module)
+- `secure-ai-applications.md` — Actualizado con correcciones 4.12-4.15
 
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27)
 

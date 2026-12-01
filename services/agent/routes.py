@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from services.agent.graph import run_agent, get_trace, list_traces
-from services.api.security import get_current_user
+from services.api.security import get_current_user, require_role
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class TracesListResponse(BaseModel):
 @router.post("/query", response_model=QueryResponse)
 async def agent_query(
     req: QueryRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user = Depends(require_role("admin", "manager")),
 ) -> QueryResponse:
     """Ejecuta el agente de soporte LangGraph para responder una pregunta.
 
@@ -137,7 +137,7 @@ async def agent_query(
 @router.get("/trace/{run_id}", response_model=TraceResponse)
 def get_agent_trace(
     run_id: str,
-    current_user: dict = Depends(get_current_user),
+    current_user = Depends(require_role("admin", "manager")),
 ) -> TraceResponse:
     """Recupera la traza completa de una corrida del agente.
 
@@ -172,7 +172,7 @@ def get_agent_trace(
 @router.get("/traces", response_model=TracesListResponse)
 def list_agent_traces(
     limit: int = 20,
-    current_user: dict = Depends(get_current_user),
+    current_user = Depends(require_role("admin", "manager")),
 ) -> TracesListResponse:
     """Lista las trazas más recientes del agente (sin eventos completos).
 

@@ -113,26 +113,34 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - **6 bugs corregidos**: type mismatch auth (🔴), answer overwrite (🔴), spurious message en stop (🟡), memory leak (🟡), `memory_facts` vacío (🟢), LLM timeout ausente (🟢).
 - **Límite conocido**: Sesiones in-memory (se pierden al reiniciar el servidor).
 
-### OWASP Top 10 Security Audit & Server Hardening (2026-11-27)
-- **Stack**: iptables, fail2ban (rate limiting), OpenSSH, FastAPI, python-jose, Docker, OWASP methodology.
+### OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
+- **Stack**: iptables, OpenSSH, FastAPI, python-jose, Docker, OWASP methodology.
 - **Python 3.14**, gestionado con `uv` (pyproject.toml raíz, `.venv` raíz).
 - **Herramientas de seguridad**: `python-jose` (JWT decode/encode), `passlib` + `bcrypt` (password hashing), `iptables` (firewall), `openssh-server` (SSH hardening).
 - **Dependencias de tests**: `pytest>=9.2.0` (existente), sin nuevas dependencias requeridas — los tests de seguridad usan `subprocess`, `os.stat`, `glob`, y `socket`.
-- **Comando de tests de seguridad**: `uv run python -m pytest tests/security/ -v` (9 tests).
-- **Comando de suite completa**: `uv run python -m pytest . -v --tb=short 2>&1 | tail -20` (477 tests).
-- **Documento de auditoría**: `secure-ai-applications.md` en raíz (724 líneas) — reporte OWASP Top 10 completo.
+- **Comando de tests de seguridad**: `uv run python -m pytest tests/security/ -v` (24 tests, 1 skip condicional).
+- **Comando de suite completa**: `uv run python -m pytest . -v --tb=short 2>&1 | tail -20` (492 tests).
+- **Documento de auditoría**: `secure-ai-applications.md` en raíz (800+ líneas) — reporte OWASP Top 10 completo con correcciones 4.1-4.20.
 - **Documento de hardening**: `docs/security/server-hardening.md` (150+ líneas) — guía de endurecimiento reproducible.
-- **Tests de seguridad**: 5 archivos en `tests/security/`:
-  - `test_cors.py` — Verifica CORS whitelist en código fuente (A05)
-  - `test_agent_auth.py` — Verifica `Depends(get_current_user)` en endpoints del agente (A01/A07)
-  - `test_env_permissions.py` — Verifica permisos 600 en `.env` (A02, filesystem)
-  - `test_redis_not_exposed.py` — Verifica Redis sin puertos expuestos (A05)
-  - `test_jwt_no_fallback.py` — Verifica ausencia de secret hardcodeado (A02, code audit)
+- **Tests de seguridad** (7 archivos + conftest en `tests/security/`):
+  - `conftest.py` — sys.path para importar app FastAPI desde raíz
+  - `test_agent_auth.py` — 8 tests con TestClient, seed de usuarios en TinyDB, verifica `require_role` (401 sin token, 403 user, admin pasa auth)
+  - `test_cors.py` — 4 tests con TestClient (random origin rechazado, localhost:3000 permitido, healthcore.app permitido, OPTIONS preflight rechazado)
+  - `test_env_permissions.py` — 4 tests (permisos .env 600, project root 750)
+  - `test_jwt_no_fallback.py` — 3 tests (sin secret hardcodeado, lee de env, require_role existe)
+  - `test_redis_config.py` — 3 tests (requirepass configurado, REDIS_PASSWORD propagado, ports: !reset [])
+  - `test_redis_not_exposed.py` — 3 tests (sin listening global, sin docker-proxy, firewall condicional con skip)
 - **Firewall iptables**: INPUT chain con política DROP por defecto. SSH (2222) permitido desde internet con rate limiting (6 conexiones/60s). Docker (172.17.0.0/16, 172.18.0.0/16) y localhost permitidos a puertos 8000/8010. Reglas persistentes en `/etc/iptables.rules`.
 - **SSH hardening**: `PermitRootLogin no` en `/etc/ssh/sshd_config`. Puerto 2222 (no 22). Usuario dedicado `healthcore-ops` (uid=999).
-- **Arquitectura de seguridad**: 3 capas deterministas — (1) firewall iptables (red), (2) JWT auth con whitelist CORS (aplicación), (3) guardrails de contenido en agente (aplicación).
-- **Vulnerabilidades corregidas**: agent endpoints sin auth (A01/A07), JWT hardcodeado (A02), `.env` world-readable (A02), CORS `*` (A05), Redis expuesto (A05), certs en `.gitignore` (A05), project root 777 (A02).
-- **Variables de entorno clave**: `JWT_SECRET_KEY` (requerida, sin default), `ENABLE_DOCS` (opcional, controla /docs y /redoc).
+- **Arquitectura de seguridad**: 4 capas deterministas — (1) firewall iptables (red), (2) JWT + `require_role`/`get_current_user` con whitelist CORS (aplicación), (3) AuthGuard con role-based routes (frontend), (4) guardrails de contenido en agente (aplicación).
+- **`require_role(*roles)`**: Factory de dependencia FastAPI en `services/api/security.py`. Encadena `get_current_user` + verifica `current_user.role not in roles`. Usado en `services/agent/routes.py`. Lanza 403 FORBIDDEN si el rol no está en la lista.
+- **`get_current_user`**: Dependencia estándar para endpoints que solo requieren JWT válido. Usada en RFP (6 endpoints), Knowledge (1), RAG (3), Tasks (1).
+- **Incidents API auth**: Módulo ligero `services/incidents-api/auth.py` con `get_current_user_id()` — valida JWT (firma, expiración, `sub`) sin cargar usuario de DB. Usado en 9 endpoints de incidents.
+- **Frontend role guards**: `AuthGuard.tsx` (backoffice) — `ADMIN_ROUTES = ["/incidents-manager"]`, `STAFF_ROUTES = ["/rfp", "/telemetry", "/compliance", "/incidents", "/reporting", "/suppliers", "/knowledge", "/inventory"]`. Redirección a `/?error=role_required_*`.
+- **Redis authentication**: `docker-compose.yml` — `--requirepass "$$REDIS_PASSWORD"` condicional en comando de Redis. `REDIS_PASSWORD` propagado a backend, incidents-backend, celery-worker, flower. `services/celery_app.py` — auto-inyección de `:password@` en `REDIS_URL`.
+- **CORS**: Ambos servicios (API principal puerto 8000 e Incidents API puerto 8010) usan lista blanca explícita: `localhost:3000`, `localhost:3001`, `localhost:8000`, `healthcore.app`. Sin `allow_origins=["*"]`.
+- **23 vulnerabilidades corregidas**: CORS, JWT, .env, Redis, SSH, firewall, frontend, agent endpoints, RFP, Knowledge, RAG, Incidents API, Tasks, Flower, frontend roles.
+- **Variables de entorno clave**: `JWT_SECRET_KEY` (requerida, sin default), `ENABLE_DOCS` (opcional, controla /docs y /redoc), `REDIS_PASSWORD` (opcional, activa auth en Redis).
 
 ### Notificaciones SSE en Tiempo Real (2026-11-27)
 - **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.

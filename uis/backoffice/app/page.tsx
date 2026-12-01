@@ -1,4 +1,7 @@
+"use client";
+
 import { useMemo } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   sampleAppointments,
   sampleClaims,
@@ -17,7 +20,16 @@ import {
 
 const formatPercent = (value: number): string => `${value.toFixed(2)}%`;
 
+const ROLE_ERROR_MESSAGES: Record<string, string> = {
+  role_required_admin: "No tienes permisos de administrador para acceder a esa sección.",
+  role_required_staff: "No tienes permisos suficientes para acceder a esa sección.",
+};
+
 export default function BackofficeHomePage() {
+  const searchParams = useSearchParams();
+  const errorCode = searchParams.get("error");
+  const roleError = errorCode ? ROLE_ERROR_MESSAGES[errorCode] : null;
+
   const denialRate = useMemo(() => calculateDenialRate(sampleClaims), []);
   const payerRates = useMemo(() => denialRateByPayer(sampleClaims), []);
   const locationNoShowRates = useMemo(
@@ -53,6 +65,11 @@ export default function BackofficeHomePage() {
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      {roleError && (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          ⚠️ {roleError}
+        </div>
+      )}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
         <h2 className="text-2xl font-bold text-slate-900">Welcome to HealthCore Backoffice</h2>
         <p className="mt-2 text-sm text-slate-600">

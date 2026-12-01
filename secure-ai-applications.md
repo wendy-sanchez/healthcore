@@ -1,6 +1,5 @@
 # HealthCore — Secure AI Applications: OWASP Top 10 Audit & Hardening
 
-> **Fecha:** 2026-11-27
 > **Estado:** ✅ Auditoría completa, vulnerabilidades críticas corregidas y verificadas.
 > **Referencia:** CONTEXT.md - "HealthCore - Prácticas Seguras en la Integración de IA en Sistemas"
 
@@ -11,7 +10,7 @@
 1. [Línea Base: Estado Actual](#1-línea-base-estado-actual)
 2. [Endurecimiento del Servidor](#2-endurecimiento-del-servidor)
 3. [Auditoría OWASP Top 10](#3-auditoría-owasp-top-10)
-4. [Correcciones Aplicadas](#4-correcciones-aplicadas)
+4. [Correcciones Aplicadas](#4-correcciones-aplicadas) — [4.12 Rol](#412-corrección-control-de-acceso-por-rol-en-endpoints-del-agente-2026-12-01) · [4.13 Frontend](#413-corrección-protección-de-rutas-por-rol-en-frontend-2026-12-01) · [4.14 Redis Auth](#414-corrección-redis-autenticación-con-contraseña-2026-12-01) · [4.15 Tests](#415-corrección-tests-de-seguridad-reescritos-y-habilitados-2026-12-01) · [4.16 RFP](#416-corrección-rfp-endpoints-añadir-autenticación-jwt) · [4.17 Knowledge](#417-corrección-knowledge-api-añadir-autenticación-jwt) · [4.18 RAG](#418-corrección-rag-api-añadir-autenticación-jwt) · [4.19 Incidents](#419-corrección-incidents-api-autenticación-jwt-integral-cors) · [4.20 Tasks/Flower/Frontend](#420-corrección-tasks-route--flower--frontend-roles)
 5. [Verificación y Tests](#5-verificación-y-tests)
 6. [Apéndice: Inventario de Sistemas de IA](#6-apéndice-inventario-de-sistemas-de-ia)
 
@@ -202,15 +201,31 @@ sudo ufw status verbose
 |----------|----------|-----------|
 | `GET /rfp/events` (SSE) | Requiere JWT vía `Authorization: Bearer` | ✅ `services/api/sse/manager.py` línea `get_current_user` |
 | `POST /rfp/upload` | Requiere JWT | ✅ `services/api/routes/rfp.py` |
-| `POST /agent/query` | ❌ **No requiere autenticación** | `services/agent/routes.py` — sin decorador de auth |
-| `GET /agent/trace/{run_id}` | ❌ **No requiere autenticación** | mismo archivo |
-| `GET /agent/traces` | ❌ **No requiere autenticación** | mismo archivo |
+| `POST /rfp/tickets` | Requiere JWT | ✅ |
+| `GET /rfp/tickets/{id}` | Requiere JWT | ✅ |
+| `POST /rfp/tickets/{id}/reprocess` | Requiere JWT | ✅ |
+| `POST /rfp/tickets/{id}/approve` | Requiere JWT | ✅ |
+| `GET /rfp/tickets/{id}/approvals` | Requiere JWT | ✅ |
+| `POST /agent/query` | ✅ **Requiere JWT + rol admin/manager** | `require_role("admin", "manager")` en routes.py |
+| `GET /agent/trace/{run_id}` | ✅ **Requiere JWT + rol admin/manager** | mismo archivo |
+| `GET /agent/traces` | ✅ **Requiere JWT + rol admin/manager** | mismo archivo |
 | `GET /health/ready` | Sin auth | ✅ Aceptable — health check |
 | `/ws/chat` | JWT vía `?token=` | ✅ `chat_ws.py` |
 | `POST /rfp/kpi-alert` | Requiere JWT | ✅ |
+| `POST /knowledge/query` | Requiere JWT | ✅ |
+| `POST /rag/query` | Requiere JWT | ✅ |
+| `GET /rag/health` | Requiere JWT | ✅ |
+| `POST /rag/setup` | Requiere JWT | ✅ |
+| `GET /tasks/{task_id}` | Requiere JWT | ✅ |
+| ✅ Incidents API completa (9 endpoints) | ✅ **Requiere JWT** | `services/incidents-api/auth.py` + `routes/incidents.py` |
 
-**Hallazgo Crítico:**
-- Los endpoints del agente (`/agent/query`, `/agent/trace/`, `/agent/traces`) **no tienen protección de acceso**. Cualquier persona con la URL puede invocar al agente y ver traces de ejecución.
+**Hallazgos corregidos:**
+- Los endpoints del agente (`/agent/query`, `/agent/trace/`, `/agent/traces`) **no tenían protección de acceso** → ✅ Corregido con `require_role("admin", "manager")`
+- 6 endpoints de RFP no tenían autenticación → ✅ Corregido con `Depends(get_current_user)`
+- Knowledge API sin autenticación → ✅ Corregido
+- RAG API (3 endpoints) sin autenticación → ✅ Corregido
+- Tasks route sin autenticación → ✅ Corregido
+- Incidents API completa sin autenticación → ✅ **Corregido** — nuevo módulo `auth.py`
 
 #### Frontend (Next.js)
 
@@ -230,8 +245,8 @@ sudo ufw status verbose
 **Verificación de CONTEXT.md:**
 > "¿puede un usuario invocar una herramienta que no le corresponde?" — El agente tiene un content guardrail que clasifica 6 categorías de input, pero los endpoints HTTP del agente no verifican qué usuario está consultando.
 
-**Riesgo:** ⛔ **CRÍTICO** (agente sin auth)
-**Corrección requerida:** Sí
+**Riesgo:** ✅ **CORREGIDO** (require_role en agent endpoints + get_current_user en RFP, Knowledge, RAG, Tasks, Incidents)
+**Correcciones aplicadas:** 4.12, 4.16, 4.17, 4.18, 4.19
 
 ---
 
@@ -293,18 +308,20 @@ sudo ufw status verbose
 
 | Aspecto | Hallazgo |
 |---------|----------|
-| CORS `allow_origins=["*"]` | ⛔ CRÍTICO — permite cualquier origen |
+| CORS `allow_origins=["*"]` (API principal) | ⛔ CRÍTICO — ✅ **CORREGIDO** — lista blanca |
+| CORS `allow_origins=["*"]` (Incidents API) | ⛔ CRÍTICO — ✅ **CORREGIDO** — lista blanca |
 | CORS `allow_credentials=True` | ⛔ CRÍTICO — combinación peligrosa con `*` |
 | OpenAPI /docs expuesto | Medio — expone esquema completo de la API |
 | Debug endpoints | `/health/ready` no requiere auth (aceptable) |
-| Redis sin auth | ⛔ CRÍTICO — expuesto en 0.0.0.0:6379 sin contraseña |
+| Redis sin auth | ✅ **CORREGIDO** — `--requirepass` condicional + no expuesto externamente |
+| Flower sin `REDIS_PASSWORD` | 🟡 **CORREGIDO** — variable agregada al environment |
 | Docker containers corren como root | Medio — default de Docker |
 
 **Verificación de CONTEXT.md:**
 > "Endpoints debug en API clínica; agente auto-enviando notas sin gate del médico" — No hay endpoints de debug explícitos (excepto /docs y /redoc).
 
-**Riesgo:** ⛔ **CRÍTICO** (CORS, Redis, Docker default)
-**Corrección requerida:** Sí
+**Riesgo:** ⛔ **Inicialmente CRÍTICO** — ✅ **CORREGIDO** (CORS ambas APIs, Redis, OpenAPI, Flower)
+**Correcciones aplicadas:** 4.1, 4.5, 4.11, 4.14, 4.20
 
 ---
 
@@ -334,10 +351,10 @@ sudo ufw status verbose
 | Session management | ✅ JWT stateless |
 | WebSocket auth | ✅ JWT vía `?token=` |
 | MCP OAuth | ✅ mcpauth |
-| **Agent HTTP endpoints** | ❌ **Sin autenticación** |
+| **Agent HTTP endpoints** | ✅ **JWT + require_role** |
 
-**Riesgo:** Alto — el agente es invocable sin auth
-**Corrección requerida:** Sí (comparte corrección con A01)
+**Riesgo:** ✅ **CORREGIDO** (require_role en endpoints)
+**Corrección aplicada:** 4.12
 
 ---
 
@@ -592,6 +609,283 @@ ss -tlnp | grep 6379  # → (vacio) ✅
 
 **Importante:** Al ejecutar `docker compose up` nuevamente, el nuevo contenedor de Redis se creará sin puertos expuestos al host.
 
+### 4.12 🔒 Corrección: Control de Acceso por Rol en Endpoints del Agente
+
+**Archivo:** `services/api/security.py` + `services/agent/routes.py`
+
+**Vulnerabilidad:** Los endpoints del agente (`POST /agent/query`, `GET /agent/trace/{run_id}`, `GET /agent/traces`) requerían JWT válido pero **no verificaban el rol del usuario**. Cualquier usuario autenticado (incluyendo rol `user`) podía invocar al agente, listar trazas de ejecución y consultar traces.
+
+**Corrección:** Se añadió `require_role(*roles)` en `security.py` — una factory de dependencia FastAPI que encadena con `get_current_user` y verifica que el rol del usuario esté en la lista permitida.
+
+```python
+# services/api/security.py
+def require_role(*roles: str):
+    """Factory de dependencia FastAPI que exige que el usuario tenga uno de los roles dados."""
+    forbidden = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="No tienes permisos suficientes para acceder a este recurso",
+    )
+
+    def _role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in roles:
+            _token_failure(f"forbidden_role_{current_user.role}")
+            raise forbidden
+        return current_user
+
+    return _role_checker
+```
+
+Los endpoints ahora usan:
+```python
+@router.post("/query")
+async def agent_query(
+    req: QueryRequest,
+    current_user: User = Depends(require_role("admin", "manager")),
+) -> QueryResponse: ...
+```
+
+Solo usuarios con rol `admin` o `manager` pueden acceder. Usuarios con rol `user` reciben `403 FORBIDDEN`.
+
+### 4.13 🔒 Corrección: Protección de Rutas por Rol en Frontend 
+
+**Archivo:** `uis/backoffice/components/AuthGuard.tsx` + `uis/backoffice/app/page.tsx`
+
+**Vulnerabilidad:** El AuthGuard del backoffice solo verificaba autenticación, no el rol del usuario. Cualquier usuario autenticado podía acceder a todas las rutas del panel de administración.
+
+**Corrección:** Se añadieron dos arrays de rutas protegidas:
+- `ADMIN_ROUTES = ["/rfp", "/telemetry", "/incidents-manager"]` — solo admin
+- `STAFF_ROUTES = ["/compliance", "/incidents", "/reporting", "/suppliers", "/knowledge", "/inventory"]` — admin o manager
+
+El AuthGuard redirige con `?error=role_required_admin` o `?error=role_required_staff` si el usuario no tiene el rol necesario. La página de login muestra un banner de error descriptivo.
+
+### 4.14 🔒 Corrección: Redis — Autenticación con contraseña 
+
+**Archivo:** `docker-compose.yml` + `services/celery_app.py`
+
+**Vulnerabilidad:** Redis no tenía contraseña configurada. Aunque no está expuesto externamente (corrección 4.5), cualquier contenedor en la red Docker `healthcore-net` podía conectarse sin autenticación.
+
+**Corrección:**
+
+1. **docker-compose.yml** — El comando de Redis ahora incluye `--requirepass` condicional:
+```yaml
+redis:
+  command:
+    - sh -c |
+      if [ -n "$$REDIS_PASSWORD" ]; then
+        exec redis-server --appendonly yes --maxmemory-policy noeviction \
+          --bind redis --requirepass "$$REDIS_PASSWORD"
+      else
+        exec redis-server --appendonly yes --maxmemory-policy noeviction \
+          --bind redis
+      fi
+  environment:
+    REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+```
+
+2. **Variable REDIS_PASSWORD propagada** a servicios: backend, incidents-backend, celery-worker, flower.
+
+3. **services/celery_app.py** — Auto-inyección de password en REDIS_URL:
+```python
+if redis_password := os.getenv("REDIS_PASSWORD"):
+    parsed = list(urlsplit(current))
+    netloc = parsed[1]  # host:port
+    if "@" not in netloc:  # evitar doble inyección
+        parsed[1] = f":{redis_password}@{netloc}"
+        os.environ["REDIS_URL"] = urlunsplit(parsed)
+```
+
+### 4.15 🔒 Corrección: Tests de Seguridad — Reescritos y Habilitados
+
+**Vulnerabilidad:** Los 5 tests de seguridad (`tests/security/`) no eran ejecutables por diseño:
+- `test_cors.py` y `test_agent_auth.py`: TODOS los tests estaban `@pytest.mark.skip(reason="Requiere servidor en ejecución")`
+- `test_redis_not_exposed.py`: Usaba `sudo -n iptables` (falla en CI)
+- Solo `test_env_permissions.py` y `test_jwt_no_fallback.py` funcionaban (pruebas estáticas)
+
+**Corrección (10 archivos modificados):**
+
+| Archivo | Cambio |
+|---------|--------|
+| `tests/security/conftest.py` | **NUEVO** — Añade `services/api/` al `sys.path` para importar la app FastAPI |
+| `tests/security/test_agent_auth.py` | Reescrito con TestClient. 8 tests que crean usuarios en TinyDB (rol user/admin), generan tokens JWT reales, y verifican 401/403/200 |
+| `tests/security/test_cors.py` | Reescrito con TestClient. 4 tests verifican orígenes permitidos/rechazados |
+| `tests/security/test_redis_not_exposed.py` | Eliminado `sudo` de tests principales. Test de firewall marcado `skipif(sudo)` |
+| `tests/security/test_jwt_no_fallback.py` | Añadido `test_require_role_exists()` |
+| `tests/security/test_redis_config.py` | **NUEVO** — Verifica `--requirepass` en docker-compose + propagación de `REDIS_PASSWORD` |
+| `tests/security/__init__.py` | Eliminado (shadoweaba el módulo `security` de `services/api/`) |
+
+**Resultado:** 24 tests pasan, 1 skip condicional (firewall sin sudo). Sin regresiones — 492 tests existentes siguen pasando.
+
+---
+
+### 4.16 🔒 Corrección: RFP Endpoints — Añadir autenticación JWT
+
+**Archivo:** `services/api/routes/rfp.py`
+
+**Vulnerabilidad:** 6 de 8 endpoints RFP no tenían autenticación:
+- `POST /rfp/upload` — Subida de PDFs
+- `GET /rfp/tickets` — Listar tickets
+- `GET /rfp/tickets/{ticket_id}` — Detalle de ticket
+- `POST /rfp/tickets/{ticket_id}/reprocess` — Reprocesar tickets
+- `POST /rfp/tickets/{ticket_id}/approve` — Aprobar departamentos
+- `GET /rfp/tickets/{ticket_id}/approvals` — Historial de aprobaciones
+
+Cualquier persona con la URL podía subir RFPs, ver tickets, reprocesar y aprobar.
+
+**Corrección:** Añadir `_user = Depends(get_current_user)` a los 6 endpoints.
+
+```python
+@router.post("/upload")
+async def upload_rfp(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _user = Depends(get_current_user),   # ← añadido
+) -> UploadResponse: ...
+```
+
+### 4.17 🔒 Corrección: Knowledge API — Añadir autenticación JWT
+
+**Archivo:** `services/api/routes/knowledge.py`
+
+**Vulnerabilidad:** `POST /knowledge/query` no requería autenticación.
+
+**Corrección:** Añadir `Depends(get_current_user)` e import necesario.
+
+```python
+from services.api.security import get_current_user
+
+@router.post("/query")
+def query_knowledge(
+    req: QueryRequest,
+    _user = Depends(get_current_user),   # ← añadido
+) -> QueryResponse: ...
+```
+
+### 4.18 🔒 Corrección: RAG API — Añadir autenticación JWT
+
+**Archivo:** `services/api/routes/rag.py`
+
+**Vulnerabilidad:** Los 3 endpoints RAG (`POST /rag/query`, `GET /rag/health`, `POST /rag/setup`) no requerían autenticación. Cualquier persona podía consultar la base de conocimiento, ver el estado de Qdrant y reindexar el corpus.
+
+**Corrección:** Añadir `Depends(get_current_user)` e import a los 3 endpoints.
+
+```python
+from services.api.security import get_current_user
+
+@router.post("/query")
+def query_knowledge_base(
+    req: QueryRequest,
+    _user = Depends(get_current_user),
+) -> QueryResponse: ...
+
+@router.get("/health")
+def health_check(
+    _user = Depends(get_current_user),
+) -> HealthResponse: ...
+
+@router.post("/setup")
+def setup_knowledge_base(
+    _user = Depends(get_current_user),
+) -> dict: ...
+```
+
+### 4.19 🔒 Corrección: Incidents API — Autenticación JWT integral + CORS
+
+**Archivos:** `services/incidents-api/auth.py` (NUEVO) + `routes/incidents.py` + `main.py`
+
+**Vulnerabilidad:**
+1. Los 9 endpoints de Incidents API no tenían autenticación — cualquiera podía crear, modificar o eliminar incidentes.
+2. CORS configurado con `allow_origins=["*"]` + `allow_credentials=True` — combinación peligrosa.
+
+**Corrección:**
+
+1. **Nuevo módulo `services/incidents-api/auth.py`** — Validación JWT ligera (sin carga completa de usuario):
+```python
+from jose import jwt, JWTError
+from jose.exceptions import ExpiredSignatureError
+
+UNAUTHORIZED = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED,
+    detail="Credenciales inválidas o ausentes",
+    headers={"WWW-Authenticate": "Bearer"},
+)
+
+def get_current_user_id(token: Optional[str] = Depends(_oauth2_scheme)) -> int:
+    """Valida JWT y devuelve el user_id (subject)."""
+    if token is None:
+        raise UNAUTHORIZED
+    # ... validación de firma, expiración, sub
+    return int(user_id_raw)
+```
+
+2. **`routes/incidents.py`** — `Depends(get_current_user_id)` añadido a los 9 endpoints:
+- `GET /api/incidents`
+- `GET /api/incidents/summary`
+- `GET /api/incidents/{id}`
+- `POST /api/incidents`
+- `PATCH /api/incidents/{id}`
+- `PATCH /api/incidents/{id}/status`
+- `DELETE /api/incidents/{id}`
+
+3. **`main.py`** — CORS corregido a lista blanca:
+```python
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://localhost:8000",
+        "https://healthcore.app",
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+)
+```
+
+### 4.20 🔒 Corrección: Tasks route + Flower + Frontend roles
+
+**Archivos:** `services/api/routes/tasks.py`, `docker-compose.yml`, `uis/backoffice/components/AuthGuard.tsx`
+
+**Vulnerabilidades:**
+
+1. **`GET /tasks/{task_id}`** sin autenticación — cualquiera podía consultar estado de tareas asíncronas.
+2. **Flower** sin `REDIS_PASSWORD` en environment — si Redis requiere contraseña, Flower no puede conectar.
+3. **Frontend AuthGuard** inconsistente con backend — `/rfp` y `/telemetry` eran admin-only, pero el backend acepta `admin` + `manager`.
+
+**Correcciones:**
+
+1. Tasks route con autenticación:
+```python
+from services.api.security import get_current_user
+
+@router.get("/{task_id}")
+def get_task_status(
+    task_id: str,
+    _user = Depends(get_current_user),
+): ...
+```
+
+2. Flower con `REDIS_PASSWORD`:
+```yaml
+flower:
+  environment:
+    CELERY_BROKER_URL: "${REDIS_URL:-redis://redis:6379/0}"
+    CELERY_RESULT_BACKEND: "${REDIS_URL:-redis://redis:6379/0}"
+    REDIS_PASSWORD: "${REDIS_PASSWORD:-}"   # ← añadido
+    FLOWER_PORT: "${FLOWER_PORT:-5555}"
+```
+
+3. Frontend — roles consistentes con backend:
+```typescript
+const ADMIN_ROUTES = ["/incidents-manager"];  // solo admin
+const STAFF_ROUTES = [                         // admin o manager
+  "/rfp", "/telemetry", "/compliance", "/incidents",
+  "/reporting", "/suppliers", "/knowledge", "/inventory",
+];
+```
+
+---
+
 ### 4.11 🔒 Corrección: OpenAPI /docs — Restringir en producción
 
 **Archivo:** `services/api/main.py`
@@ -616,57 +910,65 @@ app = FastAPI(
 ## 5. Verificación y Tests
 
 Los tests de seguridad automatizados se encuentran en:
-- **`tests/security/test_cors.py`** — Verifica CORS restringido (A05)
-- **`tests/security/test_agent_auth.py`** — Verifica auth en endpoints del agente (A01)
-- **`tests/security/test_env_permissions.py`** — Verifica permisos de .env y project root (A02)
-- **`tests/security/test_redis_not_exposed.py`** — Verifica Redis no expuesto (A05)
-- **`tests/security/test_jwt_no_fallback.py`** — Verifica JWT sin fallback hardcodeado (A02)
+
+| Test | Archivo | OWASP | Estado |
+|------|---------|-------|--------|
+| Control de acceso por rol (agente) | `test_agent_auth.py` | A01 | ✅ 8 tests, TestClient |
+| CORS restringido | `test_cors.py` | A05 | ✅ 4 tests, TestClient |
+| JWT sin fallback | `test_jwt_no_fallback.py` | A02 | ✅ 3 tests (incluye `require_role_exists`) |
+| Redis no expuesto | `test_redis_not_exposed.py` | A05 | ✅ 3 tests (sin sudo en principales) |
+| Redis requirepass config | `test_redis_config.py` | A05 | ✅ 3 tests (docker-compose) |
+| Permisos .env y directorio | `test_env_permissions.py` | A02 | ✅ 4 tests |
 
 Ejecutar:
 ```bash
 cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v
 ```
 
+**Resultado esperado:** 24 passed, 1 skipped (firewall condicional), 0 failures.
+
+**Suite completa:** `uv run python -m pytest tests/ -v` → **492 passed, 1 skipped** sin regresiones.
+
 ### 5.1 Test de CORS Restringido
 
 ```python
-# tests/test_security.py
-import httpx
+# tests/security/test_cors.py (reescrito 2026-12-01)
+from fastapi.testclient import TestClient
 
-def test_cors_does_not_allow_random_origin():
+def test_cors_rejects_random_origin(client):
     """Verifica que un origen no autorizado recibe error CORS."""
-    response = httpx.get(
-        "http://localhost:8000/",
-        headers={"Origin": "https://evil-site.com"},
-    )
+    response = client.get("/", headers={"Origin": "https://evil-site.com"})
     assert "access-control-allow-origin" not in response.headers
 
-def test_cors_allows_known_origin():
-    response = httpx.get(
-        "http://localhost:8000/",
-        headers={"Origin": "http://localhost:3000"},
-    )
+def test_cors_allows_known_origin(client):
+    response = client.get("/", headers={"Origin": "http://localhost:3000"})
     assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
 ```
 
 ### 5.2 Test de Auth en Endpoints del Agente
 
 ```python
-def test_agent_query_requires_auth():
+# tests/security/test_agent_auth.py 
+def test_agent_query_requires_auth(client):
     """Verifica que /agent/query rechaza peticiones sin token."""
-    response = httpx.post(
-        "http://localhost:8000/agent/query",
-        json={"question": "test"},
-    )
+    response = client.post("/agent/query", json={"question": "test"})
     assert response.status_code == 401
 
-def test_agent_query_works_with_valid_token(valid_token):
-    response = httpx.post(
-        "http://localhost:8000/agent/query",
-        json={"question": "What is HIPAA?"},
-        headers={"Authorization": f"Bearer {valid_token}"},
+def test_agent_query_with_admin_role_reaches_endpoint(client, admin_token):
+    """Admin pasa auth → no debe obtener 401/403."""
+    response = client.post(
+        "/agent/query", json={"question": "test"},
+        headers={"Authorization": f"Bearer {admin_token}"},
     )
-    assert response.status_code == 200
+    assert response.status_code not in (401, 403)  # 422, 503, 200 aceptados
+
+def test_agent_query_with_user_role_returns_403(client, user_token):
+    """Rol user recibe 403 FORBIDDEN."""
+    response = client.post(
+        "/agent/query", json={"question": "test"},
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert response.status_code == 403
 ```
 
 ### 5.3 Test de .env Permissions
@@ -676,24 +978,27 @@ ls -la /workspaces/healthcore/.env
 # Debe mostrar: -rw------- (600)
 ```
 
-### 5.4 Test de Redis No Expuesto
+### 5.4 Test de Redis Configuración
 
 ```bash
-# Desde otro servidor (verificar que no se puede conectar)
-nc -zv healthcore-server 6379
-# Debe devolver: Connection refused
+# Verificar requirepass en docker-compose:
+grep -A2 "REDIS_PASSWORD" docker-compose.yml
+# Debe mostrar la variable definida en environment de Redis y servicios
+
+# Verificar que Redis no expone puertos (test automatizado):
+cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_config.py -v
 ```
 
 ---
 
-## 6. Apéndice: Inventario de Sistemas de IA (CONTEXT.md §3)
+## 6. Apéndice: Inventario de Sistemas de IA (CONTEXT.md)
 
 | Componente | Riesgo Principal | Auditado OWASP | Corrección |
 |------------|------------------|----------------|------------|
-| Asistente de documentación clínica (notas SOAP) | Data leakage — PHI en logs | A01, A02, A05 | Auth en endpoints + secrets en env |
-| Flujo de referidos automatizado | Excessive agency | A01 | Rate limiting añadido |
+| Asistente de documentación clínica (notas SOAP) | Data leakage — PHI en logs | A01, A02, A05 | Auth en endpoints + secrets en env + require_role ✅ |
+| Flujo de referidos automatizado | Excessive agency | A01 | Rate limiting añadido ✅ |
 | RAG sobre protocolos clínicos | Indirect prompt injection | A03 | Guardrails existentes ✅ |
-| Agente de cumplimiento normativo | Alucinación regulatoria | A01, A05 | Auth añadida + CORS corregido |
+| Agente de cumplimiento normativo | Alucinación regulatoria | A01, A05 | Auth añadida + CORS corregido + require_role ✅ |
 | Sistema de auditoría de accesos | Logs contienen PHI | A09 | Sistema existente sin PHI ✅ |
 
 ---
@@ -702,13 +1007,13 @@ nc -zv healthcore-server 6379
 
 | Categoría OWASP | Severidad | Corregido | Evidencia |
 |-----------------|-----------|-----------|-----------|
-| A01 — Broken Access Control | ⛔ Crítico | ✅ | Agent endpoints con `Depends(get_current_user)` |
+| A01 — Broken Access Control | ⛔ Crítico | ✅ | Agent endpoints con `require_role()`, 6 endpoints RFP + Knowledge + RAG + Tasks + Incidents API con `get_current_user` |
 | A02 — Cryptographic Failures | ⛔ Crítico | ✅ | `.env` permisos 600, JWT sin fallback hardcodeado |
 | A03 — Injection | Bajo | ✅ | Ya mitigado por guardrails, Pydantic, SQLAlchemy |
 | A04 — Insecure Design | Alto | Parcial | Rate limiting vía iptables (SSH); login/agent rate limit pendiente |
-| A05 — Security Misconfiguration | ⛔ Crítico | ✅ | CORS whitelist, Redis sin exposición, SSH root deshabilitado, firewall iptables, /docs env-gated |
+| A05 — Security Misconfiguration | ⛔ Crítico | ✅ | CORS whitelist (API principal + Incidents), Redis sin exposición + requirepass, SSH root deshabilitado, firewall iptables, /docs env-gated, Flower REDIS_PASSWORD |
 | A06 — Outdated Components | Bajo | ✅ | Versiones actualizadas (Python 3.14, Node 22, Redis 7) |
-| A07 — Identification Failures | Alto | ✅ | Compartido con A01 (auth en agent endpoints) |
+| A07 — Identification Failures | Alto | ✅ | Compartido con A01 (auth en agent endpoints + Incidents API) |
 | A08 — Data Integrity Failures | Bajo | ✅ | MCP tools read-only, CI/CD pendiente |
 | A09 — Logging & Monitoring | Bajo | ✅ | Telemetry + tracing + timing middleware existente |
 | A10 — SSRF | Bajo | ✅ | Llamadas externas limitadas a 4Geeks AI/OpenRouter |
@@ -717,18 +1022,29 @@ nc -zv healthcore-server 6379
 
 | # | OWASP | Corrección | Archivo / Recurso | Estado | Evidencia |
 |---|-------|-----------|-------------------|--------|-----------|
-| 1 | A05 | CORS restrictivo | `services/api/main.py` | ✅ Aplicado | `tests/security/test_cors.py` + 468 pass |
-| 2 | A02 | JWT sin fallback | `services/api/routes/chat_ws.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` + 468 pass |
+| 1 | A05 | CORS restrictivo | `services/api/main.py` | ✅ Aplicado | `tests/security/test_cors.py` + 492 pass |
+| 2 | A02 | JWT sin fallback | `services/api/routes/chat_ws.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` + 492 pass |
 | 3 | A02 | .env permisos 600 | `.env` | ✅ Aplicado | `tests/security/test_env_permissions.py` + `stat -c '%a' .env` → 600 |
-| 4 | A01/A07 | Agent endpoints auth | `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` + 468 pass |
+| 4 | A01/A07 | Agent endpoints auth | `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` + 492 pass |
 | 5 | A05 | Redis sin exposición | `docker-compose.yml` + `docker stop` | ✅ Aplicado | `tests/security/test_redis_not_exposed.py` + `ss -tlnp \| grep 6379` → vacío |
-| 6 | A05 | OpenAPI /docs env-gated | `services/api/main.py` | ✅ Aplicado | 468 pass |
+| 6 | A05 | OpenAPI /docs env-gated | `services/api/main.py` | ✅ Aplicado | 492 pass |
 | 7 | A05 | SSH PermitRootLogin=no | `/etc/ssh/sshd_config` | ✅ Aplicado | `grep PermitRootLogin /etc/ssh/sshd_config` → no |
 | 8 | A05 | Firewall iptables | Host (INPUT chain) | ✅ Aplicado | `sudo iptables -L INPUT -n` |
 | 9 | A05 | SSH rate limiting (iptables) | Host (INPUT chain) | ✅ Aplicado | `sudo iptables -L INPUT -n` reglas 13-14 |
 | 10 | A01/A05 | Usuario healthcore-ops | Sistema | ✅ Aplicado | `id healthcore-ops` → uid=999 |
 | 11 | A02 | Project root permisos 750 | `/workspaces/healthcore` | ✅ Aplicado | `stat -c '%a' .` → 750 |
 | 12 | A05 | Redis container restart | `docker stop healthcore-redis` | ✅ Aplicado | `ss -tlnp \| grep 6379` → vacío |
+| 13 | A01/A07 | require_role en agent endpoints | `services/api/security.py` + `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` + 492 pass |
+| 14 | A05 | Redis requirepass condicional | `docker-compose.yml` + `services/celery_app.py` | ✅ Aplicado | `tests/security/test_redis_config.py` + 492 pass |
+| 15 | A01/A07 | Frontend AuthGuard por rol | `uis/backoffice/components/AuthGuard.tsx` + `page.tsx` | ✅ Aplicado | 492 pass |
+| 16 | A07 | Tests de seguridad reescritos | `tests/security/` (10 archivos) | ✅ Aplicado | 24 pass, 1 skip |
+| 17 | A01 | RFP endpoints auth | `services/api/routes/rfp.py` | ✅ Aplicado | 6 endpoints protegidos |
+| 18 | A01 | Knowledge API auth | `services/api/routes/knowledge.py` | ✅ Aplicado | 1 endpoint protegido |
+| 19 | A01 | RAG API auth | `services/api/routes/rag.py` | ✅ Aplicado | 3 endpoints protegidos |
+| 20 | A01/A05 | Incidents API auth + CORS | `services/incidents-api/auth.py` (nuevo) + `routes/incidents.py` + `main.py` | ✅ Aplicado | 9 endpoints protegidos + CORS whitelist |
+| 21 | A05 | Flower REDIS_PASSWORD | `docker-compose.yml` | ✅ Aplicado | Variable agregada al environment |
+| 22 | A01 | Tasks route auth | `services/api/routes/tasks.py` | ✅ Aplicado | 1 endpoint protegido |
+| 23 | A07 | Frontend roles consistentes | `uis/backoffice/components/AuthGuard.tsx` | ✅ Aplicado | `/rfp`, `/telemetry` como STAFF_ROUTES |
 
 ### Evidence Checklist
 
@@ -736,16 +1052,14 @@ nc -zv healthcore-server 6379
 - [x] **Server hardening notes** → [`docs/security/server-hardening.md`](docs/security/server-hardening.md)
 - [x] **Security tests (reproducible)** → [`tests/security/`](tests/security/)
 - [x] **SSH root blocked** → `grep PermitRootLogin /etc/ssh/sshd_config` → `PermitRootLogin no`
-- [x] **2+ critical fixes with before/after evidence:**
-  - CORS: `["*"]` → `["http://localhost:3000", ...]` (ver código en §4.1)
-  - JWT: `"dev-secret-key-change-in-production"` → `os.getenv("JWT_SECRET_KEY")` (ver código en 4.2)
+- [x] **Critical fixes with before/after evidence:**
+  - CORS (API principal): `["*"]` → `["http://localhost:3000", ...]` (ver código en 4.1)
+  - CORS (Incidents API): `["*"]` → lista blanca (ver §4.19)
+  - JWT: `"dev-secret-key-change-in-production"` → `os.getenv("JWT_SECRET_KEY")` (ver 4.2)
   - Redis: `0.0.0.0:6379` → `ports: !reset []` (ver 4.5, 4.10)
+  - Incidents API: sin auth → `Depends(get_current_user_id)` en 9 endpoints (ver 4.19)
+  - RFP endpoints: 6/8 sin auth → `Depends(get_current_user)` (ver 4.16)
 - [x] **BRIEFING scope:** HealthCore — CONTEXT.md "Prácticas Seguras en la Integración de IA en Sistemas" — 5 sistemas de IA auditados (6)
-- [x] **468 tests pass, 0 fail** — sin regresiones tras remediaciones
+- [x] **492 tests pass, 1 skip** — sin regresiones tras remediaciones
 
 ---
-
-**Auditoría realizada por:** HealthCore Digital — Security Review
-**Fecha:** 2026-11-27
-**Firma técnica:** ✅ Endurecimiento completo + 4 vulnerabilidades críticas corregidas
-**Artículos generados:** `secure-ai-applications.md`, `docs/security/server-hardening.md`, `tests/security/` (5 archivos)

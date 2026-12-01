@@ -6,10 +6,11 @@ import logging
 from collections import Counter
 from enum import Enum
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from tinydb import Query as TinyQuery
 
+from auth import get_current_user_id
 from cache import cache
 from database import get_incidents_table
 from models import (
@@ -114,6 +115,7 @@ def list_incidents(
     category: IncidentCategory | None = Query(default=None),
     origin: IncidentOrigin | None = Query(default=None),
     branch: str | None = Query(default=None),
+    _user_id: int = Depends(get_current_user_id),
 ) -> list[IncidentResponse]:
     # Construir clave de caché específica para los filtros
     filters = f"s:{status}|c:{category}|o:{origin}|b:{branch}"
@@ -141,7 +143,9 @@ def list_incidents(
 
 
 @router.get("/summary", response_model=IncidentSummary)
-def get_summary() -> IncidentSummary:
+def get_summary(
+    _user_id: int = Depends(get_current_user_id),
+) -> IncidentSummary:
     cached = cache.get(_SUMMARY_CACHE_KEY)
     if cached is not None:
         return cached
@@ -176,7 +180,10 @@ def get_summary() -> IncidentSummary:
 
 
 @router.get("/{incident_id}", response_model=IncidentResponse)
-def get_incident(incident_id: int) -> IncidentResponse:
+def get_incident(
+    incident_id: int,
+    _user_id: int = Depends(get_current_user_id),
+) -> IncidentResponse:
     return _read_one(incident_id)
 
 
@@ -184,7 +191,10 @@ def get_incident(incident_id: int) -> IncidentResponse:
 
 
 @router.post("", response_model=IncidentResponse, status_code=status.HTTP_201_CREATED)
-def create_incident(payload: IncidentCreate) -> IncidentResponse:
+def create_incident(
+    payload: IncidentCreate,
+    _user_id: int = Depends(get_current_user_id),
+) -> IncidentResponse:
     table = get_incidents_table()
     now = utc_now().isoformat()
     record = payload.model_dump(mode="json")
@@ -201,7 +211,11 @@ def create_incident(payload: IncidentCreate) -> IncidentResponse:
 
 
 @router.patch("/{incident_id}", response_model=IncidentResponse)
-def update_incident(incident_id: int, payload: IncidentUpdate) -> IncidentResponse:
+def update_incident(
+    incident_id: int,
+    payload: IncidentUpdate,
+    _user_id: int = Depends(get_current_user_id),
+) -> IncidentResponse:
     current = _read_one(incident_id)
 
     changes: dict = {}
@@ -224,7 +238,9 @@ def update_incident(incident_id: int, payload: IncidentUpdate) -> IncidentRespon
 
 @router.patch("/{incident_id}/status", response_model=IncidentResponse)
 def update_incident_status(
-    incident_id: int, payload: StatusUpdatePayload
+    incident_id: int,
+    payload: StatusUpdatePayload,
+    _user_id: int = Depends(get_current_user_id),
 ) -> IncidentResponse:
     current = _read_one(incident_id)
     current_status = current.status.value  # enum → str
@@ -256,7 +272,10 @@ def update_incident_status(
 
 
 @router.delete("/{incident_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
-def delete_incident(incident_id: int) -> None:
+def delete_incident(
+    incident_id: int,
+    _user_id: int = Depends(get_current_user_id),
+) -> None:
     _read_one(incident_id)  # ensure exists
     get_incidents_table().remove(doc_ids=[incident_id])
     _invalidate_summary_cache()
