@@ -2,6 +2,9 @@
 
 Comunicación en tiempo real implementado para HealthCore mediante 2 fases: Notificaciones SSE y Websocket.
 
+> **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
+> **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
+
 ---
 ## Notificaciones SSE
 
@@ -380,7 +383,7 @@ La separación es:
 │  ┌─────────────────────────────────────────────────────────────┐ │
 │  │  ChatSessionPubSub Hub (por sesión)                         │ │
 │  │  Canal: chat.<session_id>                                   │ │
-│  │  - 1 producer: tarea asyncio que ejecuta                    │ │
+│  │  - 1 producer: tarea asyncio que ejecuta                   │ │
 │  │    agent_graph.astream_events(version="v2")                 │ │
 │  │  - N consumers: WebSockets suscritos al canal               │ │
 │  └─────────────────────────────────────────────────────────────┘ │
@@ -441,6 +444,22 @@ class ChatSessionState(BaseModel):
   - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
   - `interrupt_requested`: cancela la generación actual, preserva el contenido parcial y arranca un nuevo turno.
 - **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
+- `get_snapshot(session_id)`: devuelve el historial completo de mensajes (para rehidratación).
+
+**Streaming en dos fases (`_run_agent_stream`):**
+1. **Fase 1 — Streaming real token a token:** Recupera contexto RAG vía `retrieve()`, construye el prompt y llama al LLM con `stream=True`. Cada token se publica individualmente por pub/sub como `token_chunk`. El usuario ve la respuesta mientras se genera.
+2. **Fase 2 — Grafo completo:** Ejecuta `agent_graph.ainvoke()` para que el grafo procese memoria (auto-evaluación, propuestas) y guardrails de salida. La respuesta no se re-emite (ya se mostró en Fase 1), pero el grafo corre completo para mantener checkpoints y trazas.
+
+#### 3.4 WebSocket Handler (`services/api/routes/chat_ws.py`)
+
+- `GET /ws/chat`: endpoint WebSocket.
+- **Handshake**: extrae `?token=` de query string y valida el JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. No tiene fallback hardcodeado: si la variable de entorno no existe, rechaza la conexión con código `WS_1008_POLICY_VIOLATION`. Rechaza antes de `accept()` si falta o es inválido.
+- **Autenticación extendida**: además de validar la firma JWT, `_verify_token` consulta la base de datos para verificar que el usuario (`sub`) existe y está activo (`is_active`). Si la base de datos no está disponible, permite la conexión con el payload JWT (degradación controlada con log de advertencia).
+- **Ligadura a sesión**: query param `session_id` para ligar el socket a un hilo de conversación. El mismo valor se usa como `thread_id` de LangGraph para habilitar la rehidratación del checkpoint al reconectar.
+- **Mensajes entrantes**:
+  - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
+  - `interrupt_requested`: cancela la generación actual, preserva el contenido parcial y arranca un nuevo turno.
+- **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
   - `token_chunk`: un token del asistente.
   - `generation_completed`: fin de generación exitosa.
   - `generation_interrupted`: generación abortada por usuario.
@@ -489,8 +508,6 @@ class ChatSessionState(BaseModel):
 | Rehidratación | Al reconectar, servidor envía `session_snapshot` con el historial completo. El `thread_id` de LangGraph es el mismo `session_id`, lo que permite reanudar checkpoints al reconectar |
 | Interrupción | Cliente envía `interrupt_requested`, servidor cancela tarea y arranca nuevo turno |
 | Error de red prolongado | Backoff continúa; al reconectar, rehidratación completa |
-
-### 6. Archivos Creados/Modificados
 
 ### 6. Archivos Creados/Modificados
 

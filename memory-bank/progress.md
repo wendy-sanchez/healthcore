@@ -2,6 +2,7 @@
 
 ## Estado actual del desarrollo
 
+<<<<<<< HEAD
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27 → Dic 2026)
 
 **✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events**
@@ -19,14 +20,18 @@
 
 **Arquitectura**: `ChatSessionManager` singleton con sesiones in-memory, `ChatSessionPubSub` por sesión (colas `asyncio.Queue` por suscriptor, broadcast O(n) bajo `asyncio.Lock`), streaming en **dos fases**: Fase 1 con `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) y Fase 2 con `agent_graph.ainvoke()` para memoria + guardrails.
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
+=======
+### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-12-01)
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 
-**✅ COMPLETADO — Chat bidireccional en tiempo real con el agente LangGraph de Compliance, streaming token-by-token vía WebSocket**
+**✅ COMPLETADO — Chat bidireccional en tiempo real con el agente LangGraph de Compliance, streaming token-by-token vía WebSocket. 6 bugs de auditoría corregidos.**
 
-**Arquitectura**: `ChatSessionManager` singleton con sesiones in-memory, `ChatSessionPubSub` por sesión (colas `asyncio.Queue` por suscriptor, broadcast O(n) bajo `asyncio.Lock`), streaming con `agent_graph.astream_events(version="v2")`.
+**Arquitectura**: `ChatSessionManager` singleton con sesiones in-memory, `ChatSessionPubSub` por sesión (colas `asyncio.Queue` por suscriptor, broadcast O(n) bajo `asyncio.Lock`), streaming en **dos fases**: Fase 1 con `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) y Fase 2 con `agent_graph.ainvoke()` para memoria + guardrails.
 
 **Componentes backend**:
 - `services/agent/chat/models.py` — `ChatMessage`, `ChatSessionState`, `EventPayload`, builders `make_token_chunk()`, `make_generation_completed()`, `make_session_snapshot()`, `make_error()`.
 - `services/agent/chat/pubsub.py` — `ChatSessionPubSub` con `subscribe()`/`unsubscribe()`/`publish()`. Serialización JSON antes de encolar.
+<<<<<<< HEAD
 <<<<<<< HEAD
 - `services/agent/chat/streaming_rag.py` — `stream_generate_answer()`: wrapper streaming que llama a OpenAI con `stream=True`, construye contexto RAG desde chunks, soporta `memory_facts`, `system_role_message`, y timeout 30s.
 - `services/agent/chat/manager.py` — `ChatSessionManager` singleton: 4 dicts paralelos (`_sessions`, `_hubs`, `_tasks`, `_cancel_events`). `get_or_create_session()`, `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (solo stop, sin mensaje espurio), `close_session()`. `_run_agent_stream()` en dos fases: (1) `retrieve()` + `stream_generate_answer()` + pub/sub token a token, (2) `agent_graph.ainvoke()` con `answer` y `retrieved_chunks` pre-cargados para evitar regeneración. Chequeo de `cancel_event.is_set()` entre tokens. `memory_facts` obtenidos de `get_all_facts()`.
@@ -35,6 +40,11 @@
 - `services/agent/chat/manager.py` — `ChatSessionManager` singleton: 4 dicts paralelos (`_sessions`, `_hubs`, `_tasks`, `_cancel_events`). `get_or_create_session()`, `handle_user_message()`, `handle_interrupt()`, `close_session()`. `_run_agent_stream()` ejecuta `agent_graph.astream_events(initial_state, config=config(session_id), version="v2")` con `thread_id = session_id`, filtra `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback `ainvoke()`. Chequeo de `cancel_event.is_set()` por iteración.
 - `services/api/routes/chat_ws.py` — `@router.websocket("/ws/chat")` con JWT via `?token=` (validación con `jose.decode`, `JWT_SECRET_KEY`, `JWT_ALGORITHM`). Rechaza con `WS_1008_POLICY_VIOLATION` antes de `accept()`. Drain task para escuchar pub/sub en paralelo.
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+- `services/agent/chat/streaming_rag.py` — `stream_generate_answer()`: wrapper streaming que llama a OpenAI con `stream=True`, construye contexto RAG desde chunks, soporta `memory_facts`, `system_role_message`, y timeout 30s.
+- `services/agent/chat/manager.py` — `ChatSessionManager` singleton: 4 dicts paralelos (`_sessions`, `_hubs`, `_tasks`, `_cancel_events`). `get_or_create_session()`, `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (solo stop, sin mensaje espurio), `close_session()`. `_run_agent_stream()` en dos fases: (1) `retrieve()` + `stream_generate_answer()` + pub/sub token a token, (2) `agent_graph.ainvoke()` con `answer` y `retrieved_chunks` pre-cargados para evitar regeneración. Chequeo de `cancel_event.is_set()` entre tokens. `memory_facts` obtenidos de `get_all_facts()`.
+- `services/api/routes/chat_ws.py` — `@router.websocket("/ws/chat")` con JWT via `?token=` (validación con `jose.decode`, `JWT_SECRET_KEY`, `JWT_ALGORITHM`). Validación extendida: `User.id` comparado como `int`, degradación controlada si DB no disponible. `stop_generation_only()` para interrupción sin redirección. Limpieza automática: `close_session()` cuando último suscriptor se desconecta.
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 - `services/api/routes/__init__.py` — registro del router chat_ws.
 - `services/api/main.py` — montaje del endpoint WebSocket.
 
@@ -55,6 +65,7 @@
 | `session_snapshot` | Servidor → Cliente | Historial completo para rehidratación: `data: {session_id, messages: [...]}` |
 | `error` | Servidor → Cliente | Error: `data: {session_id, message}` |
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 **Estrategia de interrupción**: Dos caminos — `handle_interrupt(new_input)` con redirección (añade mensaje de usuario + nuevo turno) y `stop_generation_only()` solo stop (sin mensaje espurio). Ambos usan `_cancel_generation()`: `asyncio.Event` señaliza → `Task.cancel()` fuerza `CancelledError` → contenido parcial preservado con `status="interrupted"`.
 
@@ -102,6 +113,22 @@
 - `TestUserMessageFlow` (2): add to history, interrupt with new input
 - `TestSingleton` (2): same instance, reset between tests
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+**Estrategia de interrupción**: Dos caminos — `handle_interrupt(new_input)` con redirección (añade mensaje de usuario + nuevo turno) y `stop_generation_only()` solo stop (sin mensaje espurio). Ambos usan `_cancel_generation()`: `asyncio.Event` señaliza → `Task.cancel()` fuerza `CancelledError` → contenido parcial preservado con `status="interrupted"`.
+
+**Reconexión y rehidratación**: Mismo `session_id` → `get_or_create_session()` retorna misma instancia → `session_snapshot` con historial completo. `thread_id = session_id` habilita rehidratación de checkpoint LangGraph al reconectar.
+
+**Bugs corregidos en auditoría (Diciembre 2026)**:
+1. 🔴 **Type mismatch `User.id` vs `str(user_id)`**: `select(User).where(User.id == user_id)` comparaba int con str. Corregido: conversión a `int` antes de la query + validación `ValueError`.
+2. 🔴 **Fase 2 sobreescribía historial**: El grafo regeneraba respuesta distinta a la del stream y la guardaba en el historial. Corregido: pasar `accumulated_answer` y `chunks` al initial_state + guard en `node_generate_answer()` que salta si `answer` ya existe.
+3. 🟡 **`"[continuar]"` espurio en stop**: Interrupción sin `new_input` creaba mensaje falso. Corregido: nuevo `stop_generation_only()`.
+4. 🟡 **Memory leak**: `close_session()` nunca se llamaba. Corregido: cleanup automático cuando `subscriber_count == 0`.
+5. 🟢 **`memory_facts` siempre vacío**: Bloque de memoria en Fase 1 estaba vacío. Corregido: usar `get_all_facts(user_id=session.user_id)`.
+6. 🟢 **Sin timeout en LLM streaming**: Añadido `timeout=30` en llamada OpenAI.
+
+**Tests**: `tests/pipelines/test_chat_websocket.py` — **35 tests** + suite completa **468 tests, 0 fallos**.
+- `TestWireFormat` (7), `TestChatSessionState` (7), `TestChatSessionPubSub` (5), `TestChatSessionManager` (4), `TestInterrupt` (3), `TestReconnection` (2), `TestWebSocketAuth` (3), `TestUserMessageFlow` (2), `TestSingleton` (2).
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 
 **Auditoría**: ✅ **6/7 criterios de aceptación cumplidos** totalmente:
 1. ✅ Token streaming en vivo (`token_chunk` → renderizado token por token)
@@ -119,24 +146,34 @@
 | `services/agent/chat/models.py` | ✅ Creado | Modelos y builders de eventos |
 | `services/agent/chat/pubsub.py` | ✅ Creado | Hub pub/sub por sesión |
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 | `services/agent/chat/streaming_rag.py` | ✅ Creado | Streaming wrapper OpenAI con timeout 30s |
 | `services/agent/chat/manager.py` | ✅ Modificado | Streaming dos fases, `stop_generation_only()`, `_cancel_generation()`, `memory_facts` reales, import `build_system_prompt` global |
 | `services/api/routes/chat_ws.py` | ✅ Modificado | Auth con `int(user_id)`, stop sin espurio, `close_session` en cleanup |
 | `services/agent/graph.py` | ✅ Modificado | Guard en `node_generate_answer` para saltar si `answer` pre-cargada |
+<<<<<<< HEAD
 =======
 | `services/agent/chat/manager.py` | ✅ Creado | Singleton gestor de sesiones + streaming agent |
 | `services/api/routes/chat_ws.py` | ✅ Creado | Endpoint WebSocket `/ws/chat` con JWT auth |
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 | `services/api/routes/__init__.py` | ✅ Modificado | Registro del router chat_ws |
 | `services/api/main.py` | ✅ Modificado | Montaje del WebSocket endpoint |
 | `uis/backoffice/lib/wsClient.ts` | ✅ Creado | Cliente WebSocket con backoff, interrupt |
 | `uis/backoffice/app/compliance/page.tsx` | ✅ Creado | UI de chat compliance |
 | `uis/backoffice/components/BackofficeHeader.tsx` | ✅ Modificado | Enlace a Compliance Chat |
 <<<<<<< HEAD
+<<<<<<< HEAD
 | `tests/pipelines/test_chat_websocket.py` | ✅ Modificado (ampliado) | 51 tests (35 originales + 16 Round 3) — incluye `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker` |
 =======
 | `tests/pipelines/test_chat_websocket.py` | ✅ Creado | 35 tests WebSocket |
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+| `tests/pipelines/test_chat_websocket.py` | ✅ Modificado | 35 tests WebSocket |
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 | `scripts/seed_test_user.py` | ✅ Creado | Crea test user para chat |
 
 **Limitaciones conocidas**: `ChatSessionManager` en memoria — las sesiones se pierden al reiniciar el servidor. Broadcast O(n) funciona para pocos suscriptores por sesión (supervisor + staff). Historial sin persistencia en base de datos.

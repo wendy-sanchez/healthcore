@@ -39,6 +39,9 @@ def _get_jwt_secret() -> str:
 
     No existe secreto hardcodeado — si la variable de entorno no está
     configurada, la conexión será rechazada. Seguridad por diseño.
+    A diferencia del fallback anterior, esto NO tiene un secreto
+    hardcodeado. Si no hay variable de entorno, la conexión será
+    rechazada — seguridad por diseño.
     """
     import os
 
@@ -72,6 +75,11 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
 
         from services.api.database import get_sql_engine
         from services.api.models import User
+
+    Devuelve None si alguna validación falla.
+    """
+    try:
+        from jose import jwt
 
         secret = _get_jwt_secret()
         payload = jwt.decode(
@@ -111,6 +119,54 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
         return None
     except Exception:
         logger.warning("Token JWT inválido o expirado")
+        user_id = str(raw_sub)
+
+        # Verificar que el usuario existe y está activo en la base de datos
+        try:
+            from sqlmodel import Session, select
+            from services.api.database import engine
+            from services.api.models import User
+
+            # Convertir a int porque User.id es int (no str) en el modelo
+            # Ver services/api/models.py:168 — User.id: int
+            user_id_int = int(raw_sub)
+
+            with Session(engine) as db_session:
+                statement = select(User).where(User.id == user_id_int)
+                user = db_session.exec(statement).first()
+
+                if user is None:
+                    logger.warning(
+                        "Token JWT válido pero usuario no existe: %s",
+                        user_id,
+                    )
+                    return None
+
+                if hasattr(user, "is_active") and not user.is_active:
+                    logger.warning(
+                        "Token JWT válido pero usuario inactivo: %s",
+                        user_id,
+                    )
+                    return None
+        except (ValueError, TypeError):
+            # sub no es un entero convertible — token mal formado
+            logger.warning("Token JWT con sub no numérico: %s", raw_sub)
+            return None
+        except Exception as db_exc:
+            # Si la base de datos no está disponible, permitimos la
+            # conexión con el payload JWT (degradación controlada).
+            logger.warning(
+                "No se pudo verificar usuario en DB (%s). "
+                "Permitiendo conexión con payload JWT.", db_exc,
+            )
+
+        return payload
+    except ValueError as exc:
+        # JWT_SECRET_KEY no configurada
+        logger.error("Error de configuración JWT: %s", exc)
+        return None
+    except Exception:
+        # Token inválido (firma, expiración, formato)
         return None
 
 
@@ -303,6 +359,10 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                 else:
                     await manager.stop_generation_only(session_id)
 
+                    # Interrupción sin redirección — solo parar la
+                    # generación y preservar el parcial mostrado, sin
+                    # crear un mensaje de usuario espurio en el historial.
+                    await manager.stop_generation_only(session_id)
             else:
                 await websocket.send_text(
                     json.dumps({
@@ -334,6 +394,12 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         # close_session() solo debe llamarse explícitamente mediante un
         # evento del cliente (cierre definitivo de la sesión), no al
         # desconectar un WebSocket.
+        # Limpiar sesión para evitar memory leak de estructuras
+        # asyncio (colas, tareas, eventos) cuando no hay más WebSockets
+        # conectados a esta sesión.
+        hub = manager._hubs.get(session_id)
+        if hub is None or hub.subscriber_count == 0:
+            await manager.close_session(session_id)
         logger.info(
             "WebSocket desconectado y limpiado: session_id=%s", session_id
         )

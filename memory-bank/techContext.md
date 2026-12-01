@@ -7,6 +7,7 @@
 - Configuración estricta en tsconfig.json (strict, noImplicitAny, noUnusedLocals, noUnusedParameters).
 - Script de validación: npm run typecheck.
 
+<<<<<<< HEAD
 ### Notificaciones SSE en Tiempo Real (2026-11-27 → Dic 2026)
 - **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.
 - **SSEManager**: `services/api/sse/manager.py` — Singleton con `asyncio.Queue` por suscriptor, buffer circular `deque(maxlen=50)`, `asyncio.Lock` para lista de suscriptores, keep-alive cada 30s con `asyncio.wait_for`. `subscribe()` acepta `request` opcional para `await request.is_disconnected()`.
@@ -45,11 +46,14 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 - **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`.
 - **Streaming**: `agent_graph.astream_events(version="v2")` con filtros `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback a `ainvoke()`.
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-12-01)
 - **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`. Validación extendida: `User.id` comparado como `int`, degradación controlada si DB no disponible.
 - **Streaming en dos fases**:
   - **Fase 1** (`streaming_rag.py`): `retrieve()` + `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s, contexto RAG + `memory_facts` de `get_all_facts()`). Emite tokens uno por uno vía pub/sub.
   - **Fase 2** (`agent_graph.ainvoke()`): Ejecuta auto-evaluación, propuestas, guardrails. Pre-carga `answer` y `retrieved_chunks` en el estado. `node_generate_answer()` salta si `existing_answer` presente — no regenera, no sobreescribe el historial.
+<<<<<<< HEAD
 - **Thread ID**: Se usa `session_id` como `thread_id` de LangGraph para permitir rehidratación del checkpoint al reconectar.
 - **ChatSessionManager**: Singleton en `services/agent/chat/manager.py` — orquesta sesiones in-memory con `asyncio.Task` para generación y `asyncio.Event` para cancelación. Métodos: `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (sin spurious messages), `close_session()`. Helper compartido `_cancel_generation()` para ambas rutas de interrupción.
 - **ChatSessionPubSub**: `services/agent/chat/pubsub.py` — `asyncio.Queue` por suscriptor, `asyncio.Lock` para broadcast O(n). Propiedad `subscriber_count` usada para decidir cleanup.
@@ -94,12 +98,19 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 - **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`.
 - **Streaming**: `agent_graph.astream_events(version="v2")` con filtros `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback a `ainvoke()`.
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 - **Thread ID**: Se usa `session_id` como `thread_id` de LangGraph para permitir rehidratación del checkpoint al reconectar.
-- **ChatSessionManager**: Singleton en `services/agent/chat/manager.py` — orquesta sesiones in-memory con `asyncio.Task` para generación y `asyncio.Event` para cancelación.
-- **ChatSessionPubSub**: `services/agent/chat/pubsub.py` — `asyncio.Queue` por suscriptor, `asyncio.Lock` para broadcast O(n).
+- **ChatSessionManager**: Singleton en `services/agent/chat/manager.py` — orquesta sesiones in-memory con `asyncio.Task` para generación y `asyncio.Event` para cancelación. Métodos: `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (sin spurious messages), `close_session()`. Helper compartido `_cancel_generation()` para ambas rutas de interrupción.
+- **ChatSessionPubSub**: `services/agent/chat/pubsub.py` — `asyncio.Queue` por suscriptor, `asyncio.Lock` para broadcast O(n). Propiedad `subscriber_count` usada para decidir cleanup.
 - **Protocolo**: JSON con eventos nombrados (`token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`).
+- **Auth**: `_verify_token()` — valida firma, expiración, usuario en DB. `raw_sub` convertido a `int` para query. Sin fallback hardcodeado.
+- **Cleanup automático**: Al desconectar, si `hub.subscriber_count == 0` → `close_session()` (previene memory leak).
+- **Stop sin mensaje espurio**: `stop_generation_only()` reemplaza el anterior hack de `"[continuar]"`.
 - **Frontend**: `uis/backoffice/lib/wsClient.ts` — `WSClient` con backoff exponencial 1s→2s→...→30s. `useWsChat` React hook. Página en `uis/backoffice/app/compliance/page.tsx`.
-- **Tests**: `tests/pipelines/test_chat_websocket.py` — 35 tests.
+- **Tests**: `tests/pipelines/test_chat_websocket.py` — 35 tests. Suite completa: 468 tests, 0 fallos.
+- **Archivos de streaming**: `services/agent/chat/streaming_rag.py` (creado), `services/agent/chat/manager.py` (modificado), `services/api/routes/chat_ws.py` (modificado), `services/agent/graph.py` (modificado).
+- **6 bugs corregidos**: type mismatch auth (🔴), answer overwrite (🔴), spurious message en stop (🟡), memory leak (🟡), `memory_facts` vacío (🟢), LLM timeout ausente (🟢).
 - **Límite conocido**: Sesiones in-memory (se pierden al reiniciar el servidor).
 
 ### Notificaciones SSE en Tiempo Real (2026-11-27)

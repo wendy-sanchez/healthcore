@@ -99,6 +99,7 @@ with Session(engine) as session:
 **3 capas** se orquestan en orden: `content_guard (input) → LLM (harness system prompt) → output_guard (response)`.
 
 ### 12) WebSocket Chat Pattern — Pub/Sub + Asyncio + Streaming en Dos Fases (Parte 2 Tiempo Real)
+<<<<<<< HEAD
 
 **Ubicación**: `services/agent/chat/{manager,models,pubsub,streaming_rag}.py`, `services/api/routes/chat_ws.py`, `services/agent/graph.py`, `uis/backoffice/lib/wsClient.ts`
 
@@ -190,49 +191,98 @@ def _verify_token(token: str) -> Optional[dict]:
     except (ValueError, TypeError):
         return None  # sub no numérico
 ### 12) WebSocket Chat Pattern — Pub/Sub + Asyncio + LangGraph Streaming (Parte 2 Tiempo Real)
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 
-**Ubicación**: `services/agent/chat/{manager,models,pubsub}.py`, `services/api/routes/chat_ws.py`, `uis/backoffice/lib/wsClient.ts`
+**Ubicación**: `services/agent/chat/{manager,models,pubsub,streaming_rag}.py`, `services/api/routes/chat_ws.py`, `services/agent/graph.py`, `uis/backoffice/lib/wsClient.ts`
 
-**Propósito**: Chat bidireccional en tiempo real con streaming token-by-token del agente LangGraph de Compliance, interrupción y reconexión con historial completo.
+**Propósito**: Chat bidireccional en tiempo real con streaming token-by-token del agente LangGraph de Compliance, interrupción, reconexión con historial completo y validación JWT contra DB.
 
 **Componentes**:
 
-- **Models** (`chat/models.py`): `ChatMessage(user_input, text, role, timestamp)`, `ChatSessionState(messages, status, session_id, created_at, updated_at)`, `EventPayload(event, data)` con `make_token_chunk()`, `make_generation_completed()`, `make_session_snapshot()`, `make_error()`.
-- **Pub/Sub** (`chat/pubsub.py`): `ChatSessionPubSub` — `subscribe()` devuelve `asyncio.Queue`, `unsubscribe()` remueve de `set()`, `publish(event_dict)` serializa a JSON y encola en todos los subscribers bajo `asyncio.Lock`.
-- **Manager** (`chat/manager.py`): `ChatSessionManager` (singleton `_instance`) — 4 dicts paralelos: `_sessions: dict[session_id→ChatSessionState]`, `_hubs: dict[session_id→ChatSessionPubSub]`, `_tasks: dict[session_id→asyncio.Task]`, `_cancel_events: dict[session_id→asyncio.Event]`.
-  - `_run_agent_stream(state, pub_sub, cancel_event)` — bucle principal: `build_initial_state(question, run_id=session_id)` → `agent_graph.astream_events(initial_state, config=config(session_id), version="v2")` → filtra `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream` → publica en pub_sub. Chequea `cancel_event.is_set()` por iteración. Fallback a `ainvoke()` si no hay tokens vía eventos.
-  - `get_or_create_session(session_id)` — si existe retorna, si no crea `ChatSessionState` + hub + task para generación.
-  - `handle_interrupt(session_id)` — setea cancel_event y cancela la task.
+- **Models** (`chat/models.py`): `ChatMessage(user_input, text, role, timestamp)`, `ChatSessionState(messages, status, session_id, created_at, updated_at)`, `EventPayload(event, data)` con builders `make_token_chunk()`, `make_generation_completed()`, `make_session_snapshot()`, `make_error()`.
+- **Pub/Sub** (`chat/pubsub.py`): `ChatSessionPubSub` — `subscribe()` devuelve `asyncio.Queue`, `unsubscribe()` remueve de `set()`, `publish(event_dict)` serializa a JSON y encola en todos los subscribers bajo `asyncio.Lock`. Propiedad `subscriber_count` para determinar cleanup.
+- **Streaming RAG** (`chat/streaming_rag.py`): `stream_generate_answer()` — wrapper que llama a OpenAI con `stream=True`, `timeout=30`, construye contexto RAG desde chunks, acepta `memory_facts` opcionales y `system_role_message` de guardrails.
+- **Manager** (`chat/manager.py`): `ChatSessionManager` (singleton `_instance`) — 4 dicts paralelos: `_sessions`, `_hubs`, `_tasks`, `_cancel_events`.
+  - `_run_agent_stream(state, pub_sub, cancel_event)` — **dos fases**:
+    - **Fase 1**: `retrieve()` (RAG) → `stream_generate_answer()` (OpenAI token streaming) → publica cada token vía `pub_sub.publish(make_token_chunk(...))`. Incluye `memory_facts` de `get_all_facts(user_id)`. Guarda respuesta acumulada y chunks en `accumulated_answer` / `chunks`.
+    - **Fase 2**: `agent_graph.ainvoke(initial_state)` con `initial_state["answer"] = accumulated_answer` y `["retrieved_chunks"] = chunks`. El grafo ejecuta auto-evaluación, propuestas y guardrails sin regenerar respuesta gracias al guard en `node_generate_answer()`.
+  - `get_or_create_session(session_id)` — retorna existente o crea nueva.
+  - `handle_interrupt(session_id, new_input)` — vía `_cancel_generation()` + añade mensaje usuario y arranca nuevo turno (redirección).
+  - `stop_generation_only(session_id)` — vía `_cancel_generation()` sin añadir mensajes (stop limpio, sin `"[continuar]"` espurio).
+  - `_cancel_generation(session_id)` — helper compartido: señaliza `cancel_event.set()`, cancela `task.cancel()`, espera `task done`, publica `generation_interrupted`.
   - `close_session(session_id)` — cancela task, cierra hub, limpia dicts.
-- **WebSocket endpoint** (`routes/chat_ws.py`): `@router.websocket("/ws/chat")` — JWT via `?token=`, session via `?session_id=`. `websocket.accept()` tras verificar token. Drain task consume websocket en paralelo a la escucha de eventos pub/sub. Loop recibe mensajes JSON y los reenvía al manager.
+- **WebSocket endpoint** (`routes/chat_ws.py`): `@router.websocket("/ws/chat")` — JWT via `?token=` validado con `_verify_token()`: decode jose → extrae `sub` → convierte a `int` → consulta `User.id == int(raw_sub)` en DB. Dos caminos de interrupción: `handle_interrupt` (con redirección) o `stop_generation_only` (sin ella). Cleanup automático: si `hub.subscriber_count == 0` al desconectar, llama `close_session()`.
+- **Graph guard** (`graph.py`): `node_generate_answer()` verifica si `existing_answer` está presente en el estado. Si lo está, retorna directamente sin llamar al LLM, preservando la respuesta de Fase 1.
 
-**Patrón de streaming**:
+**Patrón de streaming (dos fases)**:
 
 ```python
-# Manager — _run_agent_stream
-config = {"configurable": {"thread_id": session_id}}
-async for event in agent_graph.astream_events(initial_state, config=config, version="v2"):
-    kind = event["event"]
-    if kind == "on_chain_end" and event["name"] == "generate_answer":
-        full_text = event["data"]["output"].get("messages", [{}])[0].get("content", "")
-    elif kind == "on_chat_model_stream":
-        chunk = event["data"]["chunk"].content
-        if chunk:
-            await pub_sub.publish(make_token_chunk(session_id, chunk))
-            aggregated_text.append(chunk)
+# Manager — _run_agent_stream (simplificado)
+# Fase 1: stream real de OpenAI
+chunks = await retrieve(session_id)
+memory_facts = await get_all_facts(user_id=session.user_id)
+async for token in stream_generate_answer(question, chunks, memory_facts, timeout=30):
+    if cancel_event.is_set():
+        break
+    await pub_sub.publish(make_token_chunk(session_id, token))
+    accumulated_answer += token
+
+# Fase 2: grafo con respuesta pre-cargada
+initial_state = build_initial_state(question)
+initial_state["answer"] = accumulated_answer      # <-- NO regenera
+initial_state["retrieved_chunks"] = chunks
+await agent_graph.ainvoke(initial_state, config=config(session_id))
 ```
 
-**Patrón de interrupción**:
+```python
+# graph.py — node_generate_answer guard
+def node_generate_answer(state):
+    if state.get("existing_answer"):          # pre-cargado desde Fase 1
+        return {"answer": state["existing_answer"], ...}  # salta LLM
+    # ... lógica normal de generación ...
+```
+
+**Patrón de interrupción** (dos caminos):
 
 ```python
-# Manager
-async def handle_interrupt(session_id):
+# Manager — helper compartido
+async def _cancel_generation(session_id):
     cancel_event = self._cancel_events.get(session_id)
-    cancel_event.set()           # señaliza al bucle de streaming
+    if cancel_event:
+        cancel_event.set()
     task = self._tasks.get(session_id)
     if task and not task.done():
-        task.cancel()             # fuerza CancelledError
-    # interrupt_message en estado preserva contenido parcial
+        task.cancel()
+        try:
+            await task
+        except (CancelledError, asyncio.TimeoutError):
+            pass
+    # contenido parcial preservado en estado con status="interrupted"
+
+# Camino 1: con redirección (handle_interrupt)
+async def handle_interrupt(session_id, new_input):
+    await self._cancel_generation(session_id)
+    await self.handle_user_message(session_id, new_input)  # nuevo turno
+
+# Camino 2: solo stop (stop_generation_only) — sin spurious messages
+async def stop_generation_only(session_id):
+    await self._cancel_generation(session_id)
+```
+
+**Patrón de autenticación**:
+
+```python
+# chat_ws.py — _verify_token
+def _verify_token(token: str) -> Optional[dict]:
+    try:
+        payload = jose.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        raw_sub = payload.get("sub")
+        user_id = int(raw_sub)        # ← conversión a int para query DB
+        user = session.exec(select(User).where(User.id == user_id)).first()
+        return {"sub": str(user_id), "role": user.role}
+    except (ValueError, TypeError):
+        return None  # sub no numérico
 ```
 
 **Patrón de reconexión**:
@@ -244,14 +294,20 @@ if session:
     session.status = "connected"
     return session
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 # Si no existe: crear nueva
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 session = ChatSessionState(session_id=session_id)
 self._sessions[session_id] = session
 ```
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 **Patrón de cleanup en desconexión**:
 
 ```python
@@ -261,17 +317,24 @@ if hub and hub.subscriber_count == 0:   # último en irse
     await manager.close_session(session_id)  # libera estructuras
 ```
 
+<<<<<<< HEAD
 =======
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 **Contrato WebSocket**:
 - Frame de conexión: `?token=<JWT>&session_id=<uuid>` en query string
 - Servidor → Cliente: `{"event": "token_chunk", "data": {"text": "...", "session_id": "..."}}`
 - Cliente → Servidor: `{"event": "user_message", "data": {"text": "..."}}`
 <<<<<<< HEAD
+<<<<<<< HEAD
 - Cliente → Servidor: `{"event": "interrupt_requested", "data": {"new_input": "..."}}` — con `new_input`: redirección; sin `new_input`: stop-only
 =======
 - Cliente → Servidor: `{"event": "interrupt_requested", "data": {}}`
 >>>>>>> 96a1b87 (Implementación de Streaming de Chat por WebSocket (Parte 2 de 2))
+=======
+- Cliente → Servidor: `{"event": "interrupt_requested", "data": {"new_input": "..."}}` — con `new_input`: redirección; sin `new_input`: stop-only
+>>>>>>> 8c1e937 (Correcciones de errores en websocket chat)
 - Servidor → Cliente: `{"event": "session_snapshot", "data": {"messages": [...], "status": "..."}}`
 
 **Frontend** (`wsClient.ts`):

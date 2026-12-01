@@ -1,4 +1,4 @@
-"""Streaming RAG wrapper para el Chat del Compliance Assistant.
+"""Streaming RAG wrapper para el chat del Compliance Assistant.
 
 Proporciona una función ``stream_generate_answer()`` que es una versión
 streaming de ``data.pipelines.rag.generate_answer()``.
@@ -29,6 +29,15 @@ Uso:
         # Error controlado del LLM (no contaminó accumulated_answer)
     except asyncio.CancelledError:
         # Cancelación externa (task.cancel())
+Usa la misma configuración de OpenAI (mismo host, modelo, api_key) que
+la pipeline RAG existente, pero con ``stream=True`` para emitir tokens
+uno por uno.
+
+Uso:
+    from services.agent.chat.streaming_rag import stream_generate_answer
+
+    async for token in stream_generate_answer(question, context_str):
+        await hub.publish(make_token_chunk(...))
 """
 
 from __future__ import annotations
@@ -62,6 +71,18 @@ class StreamError(Exception):
 SYSTEM_PROMPT_TEMPLATE = """Eres el Compliance Assistant de HealthCore, un experto en compliance \
 sanitario. Tu labor es asistir con políticas, procedimientos y normativas \
 del sector salud aplicables a HealthCore.
+import logging
+from typing import AsyncIterator
+
+from openai import OpenAI
+
+from data.pipelines.rag import GENERATION_MODEL
+
+logger = logging.getLogger(__name__)
+
+# ── Constantes (misma configuración que data/pipelines/rag.py) ──────
+
+SYSTEM_PROMPT_TEMPLATE = """Eres un asistente de soporte de HealthCore, una aseguradora de salud.
 Debes responder en español, de manera clara y profesional.
 
 Contexto de la base de conocimiento:
@@ -125,6 +146,38 @@ def _build_messages(
     """Construye la lista de mensajes para la llamada al LLM."""
     if system_role_message:
         return [
+async def stream_generate_answer(
+    question: str,
+    chunks: list[dict],
+    memory_facts: list[dict] | None = None,
+    system_role_message: str | None = None,
+) -> AsyncIterator[str]:
+    """Genera una respuesta streaming token por token.
+
+    Args:
+        question: Pregunta del usuario.
+        chunks: Fragmentos RAG recuperados (misma estructura que retrieve()).
+        memory_facts: Hechos de memoria del usuario (opcional).
+        system_role_message: Mensaje system alternativo (para harness).
+
+    Yields:
+        Tokens individuales (strings) a medida que el LLM los genera.
+    """
+    if not chunks:
+        # Sin contexto, no hay streaming — devolver mensaje de no-info
+        yield (
+            "No encontré información relevante en la base de conocimiento "
+            "para responder tu pregunta. Intenta reformularla o contacta a "
+            "tu coordinador de pacientes."
+        )
+        return
+
+    # ── Construir context string ─────────────────────────────────────
+    context_str = _build_context_str(chunks, memory_facts)
+
+    # ── Construir mensajes ───────────────────────────────────────────
+    if system_role_message:
+        messages = [
             {"role": "system", "content": system_role_message},
             {
                 "role": "user",
@@ -331,6 +384,23 @@ def _run_sync_stream(
         if cancel_signal.is_set():
             logger.info("Streaming cancelado antes de llamar al proveedor (hilo)")
             return
+    else:
+        system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
+            context=context_str,
+            question=question,
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+        ]
+
+    # ── Streaming LLM call ───────────────────────────────────────────
+    try:
+        import os
+
+        client = OpenAI(
+            api_key=os.getenv("OPENAI_API_KEY", ""),
+            base_url=os.getenv("HOST", "https://openrouter.ai/api/v1"),
+        )
 
         response = client.chat.completions.create(
             model=GENERATION_MODEL,
@@ -583,3 +653,22 @@ def _cancel_executor_future(
     """Cancela el future del executor si está pendiente."""
     if future is not None and not future.done():
         future.cancel()
+            temperature=0.3,
+            max_tokens=2000,
+            stream=True,
+            timeout=30,  # 30s timeout para evitar cuelgues
+        )
+
+        for chunk in response:
+            delta = chunk.choices[0].delta if chunk.choices else None
+            if delta and delta.content:
+                yield delta.content
+            await asyncio.sleep(0)  # yield control
+
+    except Exception as exc:
+        logger.error("Error en streaming LLM: %s", exc)
+        yield f"\n\n[Error al generar la respuesta: {exc}]"
+
+
+# Importar asyncio para await en el bucle
+import asyncio  # noqa: E402 (import after function)

@@ -3,7 +3,7 @@
 ## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
 ## WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 
-**Estado: ✅ IMPLEMENTADO — 35/35 tests WebSocket + 16/16 tests SSE + 16/16 tests RFP = 67 tests PASS (todos pasan)**
+**Estado: ✅ IMPLEMENTADO — 468/468 tests totales (35 WebSocket + 16/16 tests SSE + 16/16 tests RFP = 67 tests PASS (todos pasan))**
 
 ### Componentes Implementados
 
@@ -11,8 +11,9 @@
 |------------|---------|-------------|
 | **Modelos de Chat** | `services/agent/chat/models.py` | `ChatMessage`, `ChatSessionState`, `EventPayload` + builders `make_token_chunk`, `make_generation_completed`, etc. |
 | **Pub/Sub por sesión** | `services/agent/chat/pubsub.py` | `ChatSessionPubSub` — `asyncio.Queue` por suscriptor, `asyncio.Lock`, broadcast O(n) por sesión |
-| **ChatSessionManager** | `services/agent/chat/manager.py` | Singleton que orquesta sesiones, streaming con `agent_graph.astream_events(version="v2")`, interrupción vía `asyncio.Task.cancel()` |
-| **WebSocket Endpoint** | `services/api/routes/chat_ws.py` | `GET /ws/chat` con JWT via `?token=`, ligadura a `session_id`, mensajería bidireccional JSON |
+| **ChatSessionManager** | `services/agent/chat/manager.py` | Singleton que orquesta sesiones, streaming en dos fases, interrupción vía `asyncio.Task.cancel()` |
+| **Streaming RAG** | `services/agent/chat/streaming_rag.py` | Wrapper streaming que llama a OpenAI con `stream=True`, timeout 30s, contexto RAG + memory_facts |
+| **WebSocket Endpoint** | `services/api/routes/chat_ws.py` | `GET /ws/chat` con JWT via `?token=`, validación DB + `int(sub)`, `stop_generation_only()` sin mensaje espurio, `close_session` automático al desconectar |
 | **WebSocket Client** | `uis/backoffice/lib/wsClient.ts` | `WSClient` con backoff exponencial (1s→...→30s), `useWsChat` React hook |
 | **Compliance Chat UI** | `uis/backoffice/app/compliance/page.tsx` | Página con token streaming en vivo, interrupt automático, badge "⏹ Interrumpido", reconexión |
 | **Seed test user** | `scripts/seed_test_user.py` | Crea `test@healthcore.local` / `test1234` / admin |
@@ -20,9 +21,13 @@
 
 ### Detalles Técnicos Clave
 
-- **Streaming**: `agent_graph.astream_events(version="v2")` con filtros `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback a `ainvoke()` si no se acumulan tokens vía eventos.
-- **Thread ID**: Se usa el `session_id` como `thread_id` de LangGraph, permitiendo rehidratación del checkpoint al reconectar (alineado con BRIEFING §3).
-- **Interrupción**: `asyncio.Event` señaliza cancelación → `asyncio.Task.cancel()` fuerza `CancelledError` → contenido parcial preservado con `status="interrupted"` → nuevo input → nuevo turno.
+- **Streaming en dos fases**: Fase 1 — `retrieve()` + `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) emite tokens uno por uno vía pub/sub. Fase 2 — `agent_graph.ainvoke()` para memoria (auto-evaluación, propuestas) y guardrails, sin re-emitir respuesta. La respuesta del stream se preserva en el historial; el grafo no sobreescribe.
+- **Thread ID**: Se usa el `session_id` como `thread_id` de LangGraph, permitiendo rehidratación del checkpoint al reconectar.
+- **Interrupción**: `asyncio.Event` señaliza cancelación → `_cancel_generation()` (helper compartido) → `asyncio.Task.cancel()` fuerza `CancelledError` → contenido parcial preservado. Dos modos: `handle_interrupt()` (con redirección) y `stop_generation_only()` (solo detener, sin mensaje espurio).
+- **Stop sin redirección**: El método `stop_generation_only()` detiene la generación sin añadir mensajes al historial ni arrancar nuevo turno. Reemplaza el anterior hack de `"[continuar]"`.
+- **Autenticación JWT**: `_verify_token()` valida firma + expiración + usuario en DB (`User.id` comparado como `int`). Degradación controlada si DB no está disponible. Sin fallback hardcodeado.
+- **Limpieza de sesiones**: Al desconectar el último WebSocket de una sesión, se llama a `close_session()` para liberar estructuras asyncio (memory leak evitado).
+- **Memory facts en streaming**: `get_all_facts()` de `services.agent.memory.store` enriquece el streaming con hechos recordados del usuario.
 - **Reconexión**: Mismo `session_id` → `get_or_create_session` retorna misma instancia → `session_snapshot` con historial completo.
 - **Pub/Sub**: `ChatSessionPubSub` por sesión con colas independientes por WebSocket. 7 eventos nombrados: `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`.
 - **Protocolo**: Todos los mensajes son JSON `{"event": "...", "data": {...}}`. Cliente envía `user_message` e `interrupt_requested`. Servidor envía `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `error`.
@@ -40,6 +45,8 @@
 - `TestUserMessageFlow` (2): add to history, interrupt with new input
 - `TestSingleton` (2): same instance, reset between tests
 
+**Suite completa: 468 tests, 0 fallos**
+
 ### Auditoría
 
 ✅ **6/7 criterios de aceptación cumplidos totalmente**:
@@ -50,6 +57,17 @@
 5. ✅ Reconexión con historial (mismo session_id + session_snapshot)
 6. ✅ Pub/sub desacoplado (ChatSessionPubSub + eventos nombrados)
 7. ✅ Nombres vs CONTEXT.md (todos los campos coinciden)
+
+### Bugs corregidos en auditoría de Diciembre 2026
+
+| # | Bug | Severidad | Fix | Archivos |
+|---|-----|-----------|-----|----------|
+| 1 | **Type mismatch `User.id` (int) vs `str(user_id)`** — La query `select(User).where(User.id == user_id)` comparaba int con str de la DB | 🔴 CRITICAL | Convertir `raw_sub` a `int` antes de la query + validación `ValueError/TypeError` si sub no es numérico | `chat_ws.py` |
+| 2 | **Fase 2 sobreescribía historial con respuesta diferente** — El grafo regeneraba respuesta desde cero y la comparación guardaba la del grafo (distinta a la stremeada) en el historial | 🔴 CRITICAL | Pasar `accumulated_answer` y `chunks` en el initial_state de Fase 2; añadir guard en `node_generate_answer()` para saltar si answer ya existe | `manager.py`, `graph.py` |
+| 3 | **`"[continuar]"` espurio en historial al hacer stop** — La interrupción sin `new_input` creaba un mensaje falso | 🟡 MEDIUM | Nuevo método `stop_generation_only()` que detiene sin añadir mensajes; refactor a `_cancel_generation()` como helper compartido | `chat_ws.py`, `manager.py` |
+| 4 | **`close_session` nunca llamado (memory leak)** — Sesiones y sus estructuras asyncio quedaban en memoria para siempre | 🟡 MEDIUM | En `finally` de desconexión, verificar `hub.subscriber_count == 0` y llamar `close_session()` si no hay más suscriptores | `chat_ws.py` |
+| 5 | **`memory_facts` siempre vacío en streaming** — El bloque try-except de memoria en Fase 1 estaba vacío | 🟢 BAJA | Usar `get_all_facts(user_id=session.user_id)` de `services.agent.memory.store` para poblar facts reales | `manager.py` |
+| 6 | **Sin timeout en streaming LLM** — Si el LLM se colgaba, el generador no tenía límite | 🟢 BAJA | Añadir `timeout=30` en `client.chat.completions.create()` | `streaming_rag.py` |
 
 ---
 

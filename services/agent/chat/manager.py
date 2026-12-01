@@ -42,6 +42,8 @@ from data.pipelines.rag import retrieve
 from services.agent.guardrails import build_system_prompt
 from services.agent.guardrails.output_guard import validate_output
 from services.agent.graph import agent_graph, build_initial_state
+from data.pipelines.rag import retrieve
+from services.agent.guardrails import build_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -182,16 +184,9 @@ class ChatSessionManager:
     ) -> None:
         """Interrumpe la generación en curso y arranca un nuevo turno.
 
-        Flujo:
-          1. Señalizar cancelación (asyncio.Event).
-          2. Publicar generation_interrupted.
-          3. Marcar el mensaje parcial como "interrupted".
-          4. Añadir el nuevo input del usuario al historial.
-          5. Esperar a que la tarea anterior termine.
-          6. Arrancar nuevo turno de generación.
+        Compartido por ``handle_interrupt`` y ``stop_generation_only``.
         """
         session = await self._get_session(session_id)
-        session.status = "interrupted"
 
         # Señalizar cancelación
         cancel_event = self._cancel_events.get(session_id)
@@ -272,15 +267,63 @@ class ChatSessionManager:
             except asyncio.CancelledError:
                 pass
 
+        session.status = "interrupted"
+
         # Marcar mensaje parcial como interrupted
         current = session.get_current_message()
         if current:
             current.status = "interrupted"
-            current.content = current.content  # preservar tokens ya generados
+
+    async def stop_generation_only(self, session_id: str) -> None:
+        """Detiene la generación en curso sin arrancar un nuevo turno.
+
+        A diferencia de ``handle_interrupt``, no añade un mensaje de
+        usuario al historial ni arranca nueva generación. Útil para el
+        botón "Stop" del frontend que solo quiere detener sin redirigir.
+
+        El contenido parcial acumulado se preserva en el historial con
+        status="interrupted".
+        """
+        await self._cancel_generation(session_id)
+
+        session = await self._get_session(session_id)
+        session.current_message_id = None
+        session.status = "active"
+
+        cancel_event = self._cancel_events.get(session_id)
+        if cancel_event:
+            cancel_event.clear()
+
+        logger.info("Generación detenida (stop-only) para sesión %s", session_id)
+
+    async def handle_interrupt(
+        self,
+        session_id: str,
+        new_input: str,
+    ) -> None:
+        """Interrumpe la generación en curso y arranca un nuevo turno.
+
+        A diferencia de ``stop_generation_only``, esta versión añade el
+        nuevo input del usuario al historial y arranca una nueva
+        generación (interrupción con redirección).
+
+        Flujo:
+          1. Señalizar cancelación (asyncio.Event).
+          2. Publicar generation_interrupted.
+          3. Marcar el mensaje parcial como "interrupted".
+          4. Añadir el nuevo input del usuario al historial.
+          5. Esperar a que la tarea anterior termine.
+          6. Arrancar nuevo turno de generación.
+        """
+        session = await self._get_session(session_id)
+
+        await self._cancel_generation(session_id)
 
         # Resetear estado de cancelación para el nuevo turno
         session.current_message_id = None
         session.status = "active"
+
+        cancel_event = self._cancel_events.get(session_id)
         if cancel_event:
             cancel_event.clear()
 
@@ -439,16 +482,22 @@ class ChatSessionManager:
         ``session.get_current_message()``. Esto evita que una tarea
         vieja modifique el mensaje de una tarea nueva tras una
         cancelación+reinicio rápido.
-        """Ejecuta el agente LangGraph en modo streaming y publica tokens.
+        """Ejecuta el agente en dos fases y publica tokens en streaming real.
 
-        Usa `agent_graph.astream_events(version="v2")` para obtener
-        eventos a nivel de nodo. Filtra por nodo `generate_answer` para
-        extraer el contenido del campo `answer` y emitirlo token por token.
+        Fase 1 — Stream real:
+          Recupera contexto RAG y llama al LLM con ``stream=True`` para
+          emitir tokens uno por uno vía pub/sub. Esto da al usuario la
+          experiencia de ver la respuesta mientras se genera.
+
+        Fase 2 — Grafo completo:
+          Ejecuta ``agent_graph.ainvoke()`` para procesar memoria
+          (auto-evaluación, propuestas) y guardrails de salida. La
+          respuesta del grafo no se re-emite (ya se mostró en Fase 1).
 
         El thread_id se iguala al session_id para permitir rehidratación
         del checkpoint al reconectar (BRIEFING Parte 2 §3).
 
-        Soporta cancelación vía `asyncio.CancelledError`.
+        Soporta cancelación vía ``asyncio.CancelledError`` (interrupción).
         """
         session = await self._get_session(session_id)
         hub = await self._get_hub(session_id)
@@ -653,107 +702,134 @@ class ChatSessionManager:
 
         question = user_messages[-1].content
 
-        # Construir estado inicial para el agente
-        try:
-            # Usar session_id como thread_id para permitir rehidratación
-            # del checkpoint al reconectar (según BRIEFING Parte 2 §3).
-            initial_state = build_initial_state(question, run_id=session_id)
-        except Exception as exc:
-            logger.error("Error building initial state: %s", exc)
-            await hub.publish(make_error(session_id, f"Error al preparar el agente: {exc}"))
-            return
-
-        config = {
-            "configurable": {"thread_id": session_id},
-        }
-
         sequence = 0
         accumulated_answer = ""
 
         try:
-            # Usar astream con version="v2" para token-level streaming.
-            # v2 es la versión actual recomendada por LangChain; v1 está deprecado.
-            async for event in agent_graph.astream_events(
-                initial_state,
-                config=config,
-                version="v2",
+            # ══════════════════════════════════════════════════════════
+            # FASE 1 — Streaming real token a token
+            # ══════════════════════════════════════════════════════════
+            # Recuperamos contexto RAG directamente (igual que haría
+            # node_retrieve_context en el grafo) y luego llamamos al LLM
+            # con stream=True para emitir tokens en vivo.
+            # ══════════════════════════════════════════════════════════
+
+            # 1a. Recuperar fragmentos RAG
+            chunks: list[dict] = []
+            try:
+                chunks = retrieve(question, k=5, min_score=0.3)
+            except Exception as exc:
+                logger.warning("Error en retrieve para streaming: %s", exc)
+
+            # 1b. Obtener hechos de memoria para enriquecer el streaming
+            memory_facts: list[dict] = []
+            try:
+                from services.agent.memory.store import get_all_facts
+                facts = get_all_facts(user_id=session.user_id)
+                if facts:
+                    memory_facts = [
+                        {"fact": f.get("fact", f.get("text", ""))}
+                        for f in facts
+                        if f.get("fact", f.get("text", ""))
+                    ]
+            except Exception:
+                pass
+
+            # 1c. Build system prompt (mismo que node_generate_answer)
+            system_instructions = build_system_prompt()
+
+            # 1d. Stream tokens
+            cancel_event = self._cancel_events.get(session_id)
+            async for token in stream_generate_answer(
+                question=question,
+                chunks=chunks,
+                memory_facts=memory_facts,
+                system_role_message=system_instructions,
             ):
-                # Verificar cancelación
-                cancel_event = self._cancel_events.get(session_id)
+                # Verificar cancelación (interrupción del usuario)
                 if cancel_event and cancel_event.is_set():
-                    logger.info("Generación cancelada para sesión %s", session_id)
+                    logger.info("Streaming cancelado para sesión %s", session_id)
                     break
 
-                # Filtrar eventos de nodo con datos relevantes
-                if event["event"] == "on_chain_end" and "generate_answer" in event.get("name", ""):
-                    # El nodo generate_answer ha terminado — extraer el answer
-                    output = event.get("data", {}).get("output", {})
-                    if isinstance(output, dict) and "answer" in output:
-                        new_text = output["answer"]
-                        # Emitir el texto completo como un solo token si es la primera vez
-                        if not accumulated_answer:
-                            # Calcular la diferencia con lo ya acumulado
-                            diff = new_text
-                            if diff:
-                                sequence += 1
-                                accumulated_answer = new_text
-                                await hub.publish(
-                                    make_token_chunk(session_id, diff, sequence, message_id)
-                                )
+                if token:
+                    sequence += 1
+                    accumulated_answer += token
+                    await hub.publish(
+                        make_token_chunk(session_id, token, sequence, message_id)
+                    )
+                    await asyncio.sleep(0)  # yield control
 
-                # También capturar eventos de tipo on_chain_stream para streaming fino
-                elif event["event"] == "on_chat_model_stream":
-                    # Algunos providers emiten chunks a nivel de modelo de chat
-                    chunk = event.get("data", {}).get("chunk", {})
-                    if hasattr(chunk, "content") and chunk.content:
-                        content = chunk.content
-                        if content:
-                            sequence += 1
-                            accumulated_answer += content
-                            await hub.publish(
-                                make_token_chunk(session_id, content, sequence, message_id)
-                            )
-
-                # Dar oportunidad a otras tareas
-                await asyncio.sleep(0)
-
-            # Si nos interrumpieron, no publicar completion
-            cancel_event = self._cancel_events.get(session_id)
+            # Si nos interrumpieron, no continuar a Fase 2
             if cancel_event and cancel_event.is_set():
+                # Marcar como interrumpido (el interrupt handler ya hizo
+                # esto, pero por si acaso)
+                session_msg = session.get_current_message()
+                if session_msg:
+                    session_msg.content = accumulated_answer
+                    session_msg.status = "interrupted"
                 return
 
-            # Si no se acumuló respuesta via eventos, intentar ainvoke directo
-            if not accumulated_answer:
-                try:
-                    final_state = await agent_graph.ainvoke(initial_state, config=config)
-                    answer = final_state.get("answer", "")
-                    if answer:
-                        sequence += 1
-                        accumulated_answer = answer
-                        await hub.publish(
-                            make_token_chunk(session_id, answer, sequence, message_id)
-                        )
-                except Exception as exc:
-                    logger.error("Error en ainvoke de respaldo: %s", exc)
-
-            # Actualizar el mensaje del asistente en el historial
+            # Actualizar el mensaje en historial con la respuesta completa
             session_msg = session.get_current_message()
             if session_msg:
                 session_msg.content = accumulated_answer
                 session_msg.status = "completed"
 
-            # Publicar completion
+            # ── Publicar completion ──────────────────────────────────
             await hub.publish(make_generation_completed(session_id, message_id))
             logger.info(
-                "Generación completada: session=%s msg=%s tokens=%d",
+                "Streaming completado: session=%s msg=%s tokens=%d",
                 session_id,
                 message_id,
                 sequence,
             )
 
+            # ══════════════════════════════════════════════════════════
+            # FASE 2 — Grafo completo (memoria + guardrails)
+            # ══════════════════════════════════════════════════════════
+            # Ejecutamos el grafo completo para que procese memoria
+            # (auto-evaluación, propuestas) y guardrails de salida.
+            # La respuesta del grafo NO se muestra al usuario (ya se
+            # emitió en Fase 1), pero necesitamos que el grafo corra
+            # para mantener el checkpoint y las trazas.
+            # ══════════════════════════════════════════════════════════
+            try:
+                # Pasar la respuesta ya stremeada para que el grafo NO
+                # regenere desde cero. El nodo generate_answer usará
+                # este valor como respuesta final si ya existe.
+                config = {"configurable": {"thread_id": session_id}}
+                initial_state = build_initial_state(question, run_id=session_id)
+                initial_state["answer"] = accumulated_answer
+                # Pasar los chunks ya recuperados para evitar
+                # una segunda llamada a retrieve() dentro del grafo.
+                initial_state["retrieved_chunks"] = chunks
+                final_state = await agent_graph.ainvoke(initial_state, config=config)
+
+                # La respuesta del grafo ya no se sobreescribe sobre
+                # la del stream — el usuario vio la respuesta stremeada
+                # y esa es la que queda. El grafo solo corre para
+                # memoria (auto-evaluación, propuestas) y guardrails.
+                graph_answer = final_state.get("answer", "")
+                if graph_answer and graph_answer != accumulated_answer:
+                    logger.debug(
+                        "Fase 2 generó respuesta distinta (graph=%d chars) "
+                        "pero se preserva la del stream (%d chars) "
+                        "para la sesión %s",
+                        len(graph_answer),
+                        len(accumulated_answer),
+                        session_id,
+                    )
+            except Exception as exc:
+                # La Fase 2 es complementaria — si falla, el streaming
+                # ya se mostró al usuario, no bloqueamos
+                logger.warning(
+                    "Fase 2 (grafo completo) falló para sesión %s: %s",
+                    session_id,
+                    exc,
+                )
+
         except asyncio.CancelledError:
             logger.info("Generación cancelada por interrupt: session=%s", session_id)
-            # Marcar el mensaje como interrumpido
             session_msg = session.get_current_message()
             if session_msg:
                 session_msg.content = accumulated_answer

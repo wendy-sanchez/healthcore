@@ -643,6 +643,11 @@ class TestWebSocketAuth:
         test_secret = "test-secret-key-for-unit-tests"
         os.environ["JWT_SECRET_KEY"] = test_secret
 
+        # Configurar secret para el test (el nuevo código no permite
+        # fallback hardcodeado, así que lo ponemos en variable de entorno)
+        test_secret = "test-secret-key-for-unit-tests"
+        os.environ["JWT_SECRET_KEY"] = test_secret
+
         from services.api.routes.chat_ws import _verify_token, _get_jwt_secret, _get_jwt_algorithm
 
         secret_key = _get_jwt_secret()
