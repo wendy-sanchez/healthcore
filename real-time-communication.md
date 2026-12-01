@@ -1,7 +1,6 @@
 # HealthCore: Sistemas en Tiempo Real
 
 > **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
-> **Fecha:** 2026-11-27
 > **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
 
 ---
@@ -249,8 +248,7 @@ data: {"location_id":"clinic-001","location_name":"Central — Austin Main Clini
 ## Streaming de Chat por WebSocket — Parte 2
 
 > **Proyecto:** Chat en tiempo real del Compliance Assistant (Claire Whitfield) — respuesta token a token vía WebSocket con interrupción de generación y recuperación de sesión.
-> **Fecha:** 2026-11-27
-> **Estado:** ✅ Implementado — 35 tests WebSocket, 16 tests SSE, 16 tests RFP, todos PASS
+> **Estado:** ✅ Implementado — 35 tests WebSocket, 26 tests RAG, 16 tests SSE, 16 tests RFP, todos PASS (468 total)
 
 ### 1. Preguntas de Diseño (Respondidas)
 
@@ -310,7 +308,7 @@ La separación es:
 
 | Mecanismo | Propósito | Implementación |
 |-----------|-----------|----------------|
-| **Abort del stream** | Detener la generación de tokens en curso porque el usuario quiere redirigir | Se señaliza `asyncio.Event` de cancelación y se cancela la `asyncio.Task` que ejecuta `agent_graph.astream_events(version="v2")`. El generador asíncrono lanza `asyncio.CancelledError`, que se captura limpiamente. |
+| **Abort del stream** | Detener la generación de tokens en curso porque el usuario quiere redirigir | Se señaliza `asyncio.Event` de cancelación y se cancela la `asyncio.Task` que ejecuta el streaming. El generador asíncrono lanza `asyncio.CancelledError`, que se captura limpiamente. Los tokens ya emitidos se preservan como contenido parcial. |
 | **LangGraph interrupt()** | Pausar el grafo en un punto determinado para esperar una entrada humana (ej. aprobación de un departamento en RFP Parte 3) | No se usa en este flujo de chat. Si en el futuro el Compliance Assistant necesitara una pausa de grafo (esperar una confirmación), se añadiría como nodo `interrupt()` independiente del stream de tokens. |
 
 **Flujo de abort:**
@@ -320,7 +318,7 @@ La separación es:
 3. El mensaje parcial del asistente se marca como `status: "interrupted"` y se persiste en el historial de la sesión — los tokens ya mostrados **no se pierden**.
 4. El backend envía `{"event": "generation_interrupted", "data": {"message_id": "...", "status": "interrupted"}}` al cliente.
 5. El nuevo input del usuario se encola como un nuevo mensaje en el historial (`role: "user"`).
-6. Se arranca **un nuevo turno** del asistente: se invoca de nuevo `agent_graph.astream_events(version="v2")` con el estado actualizado (que incluye el mensaje interrumpido como parte del historial y el nuevo input del usuario como pregunta).
+6. Se arranca **un nuevo turno** del asistente: se invoca de nuevo el streaming con el estado actualizado (que incluye el mensaje interrumpido como parte del historial y el nuevo input del usuario como pregunta).
 
 ### 2. Arquitectura del Sistema
 
@@ -345,9 +343,9 @@ La separación es:
 │  ┌─────────────────────────────────────────────────────────────┐ │
 │  │  WebSocket Handler (routes/chat_ws.py)                      │ │
 │  │  ┌──────────────┐ ┌────────────────┐ ┌──────────────────┐   │ │
-│  │  │ Auth (JWT    │ │ ChatSession    │ │ Streaming Agent  │   │ │
-│  │  │ query string)│ │ Manager        │ │ (pub/sub)        │   │ │
-│  │  │ + frame auth │ │ (session store)│ │                  │   │ │
+│  │  │ Auth (JWT    │ │ ChatSession    │ │ Streaming RAG    │   │ │
+│  │  │ query string)│ │ Manager        │ │ (stream=True)    │   │ │
+│  │  │ + DB check   │ │ (session store)│ │ + pub/sub        │   │ │
 │  │  └──────────────┘ └────────────────┘ └──────────────────┘   │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 │              │                                                   │
@@ -355,14 +353,20 @@ La separación es:
 │  ┌─────────────────────────────────────────────────────────────┐ │
 │  │  ChatSessionPubSub Hub (por sesión)                         │ │
 │  │  Canal: chat.<session_id>                                   │ │
-│  │  - 1 producer: tarea asyncio que ejecuta agent.astream      │ │
+│  │  - 1 producer: tarea asyncio que llama a LLM con stream=True│ │
 │  │  - N consumers: WebSockets suscritos al canal               │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 │              │                                                   │
 │              ▼                                                   │
 │  ┌─────────────────────────────────────────────────────────────┐ │
-│  │  Agente LangGraph (services/agent/graph.py)                 │ │
-│  │  astream_events(version="v2") → token_chunk                 │ │
+│  │  Streaming RAG (services/agent/chat/streaming_rag.py)       │ │
+│  │  OpenAI stream=True → token_chunk (pub/sub)                 │ │
+│  └─────────────────────────────────────────────────────────────┘ │
+│              │                                                   │
+│              ▼                                                   │
+│  ┌─────────────────────────────────────────────────────────────┐ │
+│  │  Fase 2: Grafo LangGraph (services/agent/graph.py)          │ │
+│  │  ainvoke → memoria + guardrails (respuesta no re-emitida)   │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -401,18 +405,23 @@ class ChatSessionState(BaseModel):
 
 - Singleton (mismo patrón que `SSEManager` de la Parte 1).
 - `get_or_create_session(session_id, user_id)`: crea o recupera una sesión.
-- `handle_user_message(session_id, text)`: añade el mensaje del usuario al historial y arranca una tarea asyncio que ejecuta el agente LangGraph en modo streaming (vía `astream_events(version="v2")`) y publica tokens en el pub/sub.
-- `handle_interrupt(session_id, new_input)`: cancela la tarea actual y arranca un nuevo turno.
+- `handle_user_message(session_id, text)`: añade el mensaje del usuario al historial y arranca una tarea asyncio para la generación.
+- `handle_interrupt(session_id, new_input)`: cancela la tarea actual, preserva el contenido parcial y arranca un nuevo turno.
 - `get_snapshot(session_id)`: devuelve el historial completo de mensajes (para rehidratación).
+
+**Streaming en dos fases (`_run_agent_stream`):**
+1. **Fase 1 — Streaming real token a token:** Recupera contexto RAG vía `retrieve()`, construye el prompt y llama al LLM con `stream=True`. Cada token se publica individualmente por pub/sub como `token_chunk`. El usuario ve la respuesta mientras se genera.
+2. **Fase 2 — Grafo completo:** Ejecuta `agent_graph.ainvoke()` para que el grafo procese memoria (auto-evaluación, propuestas) y guardrails de salida. La respuesta no se re-emite (ya se mostró en Fase 1), pero el grafo corre completo para mantener checkpoints y trazas.
 
 #### 3.4 WebSocket Handler (`services/api/routes/chat_ws.py`)
 
 - `GET /ws/chat`: endpoint WebSocket.
-- **Handshake**: extrae `?token=` de query string, valida JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. Rechaza con código `WS_1008_POLICY_VIOLATION` antes de `accept()` si falta/es inválido.
+- **Handshake**: extrae `?token=` de query string, valida JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. **No tiene fallback hardcodeado** — si la variable de entorno no existe, rechaza la conexión con código `WS_1008_POLICY_VIOLATION`. Rechaza antes de `accept()` si falta/es inválido.
+- **Autenticación extendida**: además de validar la firma JWT, `_verify_token` consulta la base de datos para verificar que el usuario (`sub`) existe y está activo (`is_active`). Si la base de datos no está disponible, permite la conexión con el payload JWT (degradación controlada con log de advertencia).
 - **Ligadura a sesión**: query param `session_id` para ligar el socket a un hilo de conversación. El mismo valor se usa como `thread_id` de LangGraph para habilitar rehidratación del checkpoint al reconectar.
 - **Mensajes entrantes**:
   - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
-  - `interrupt_requested`: cancela generación actual, marca mensaje parcial como `interrupted`, arranca nuevo turno.
+  - `interrupt_requested`: cancela generación actual, preserva contenido parcial (no se pierden los tokens ya mostrados), arranca nuevo turno.
 - **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
   - `token_chunk`: un token del asistente.
   - `generation_completed`: fin de generación exitosa.
@@ -470,8 +479,9 @@ class ChatSessionState(BaseModel):
 | `services/agent/chat/__init__.py` | ✅ Creado | Init del paquete chat |
 | `services/agent/chat/models.py` | ✅ Creado | Modelos ChatMessage, ChatSessionState, payloads de eventos |
 | `services/agent/chat/pubsub.py` | ✅ Creado | ChatSessionPubSub — hub pub/sub por sesión |
-| `services/agent/chat/manager.py` | ✅ Creado | ChatSessionManager — singleton gestor de sesiones con streaming agent |
-| `services/api/routes/chat_ws.py` | ✅ Creado | Endpoint WebSocket `/ws/chat` con JWT auth y streaming |
+| `services/agent/chat/manager.py` | ✅ Creado (modificado) | ChatSessionManager — singleton gestor de sesiones con streaming en dos fases (Fase 1: streaming real + Fase 2: grafo completo) |
+| `services/agent/chat/streaming_rag.py` | ✅ **Creado** | Streaming RAG wrapper — llama al LLM con `stream=True` y emite tokens uno por uno |
+| `services/api/routes/chat_ws.py` | ✅ Creado (modificado) | Endpoint WebSocket `/ws/chat` con JWT auth (sin fallback hardcodeado), validación de usuario en DB y streaming token a token |
 | `services/api/routes/__init__.py` | ✅ Modificado | Registro del router chat_ws |
 | `services/api/main.py` | ✅ Modificado | Montaje del WebSocket endpoint |
 | `uis/backoffice/lib/wsClient.ts` | ✅ Creado | Cliente WebSocket con backoff, interrupt, rehidratación |

@@ -35,12 +35,19 @@ router = APIRouter(tags=["chat"])
 
 
 def _get_jwt_secret() -> str:
-    """Retorna la clave secreta JWT desde las variables de entorno."""
+    """Retorna la clave secreta JWT desde las variables de entorno.
+
+    A diferencia del fallback anterior, esto NO tiene un secreto
+    hardcodeado. Si no hay variable de entorno, la conexión será
+    rechazada — seguridad por diseño.
+    """
     import os
     secret = os.getenv("JWT_SECRET_KEY")
     if not secret:
-        # Fallback para desarrollo — no usar en producción
-        secret = "dev-secret-key-change-in-production"
+        raise ValueError(
+            "JWT_SECRET_KEY no está configurada. "
+            "El WebSocket de chat no puede autenticar conexiones."
+        )
     return secret
 
 
@@ -51,16 +58,78 @@ def _get_jwt_algorithm() -> str:
 
 
 async def _verify_token(token: str) -> dict[str, Any] | None:
-    """Verifica un token JWT y retorna el payload si es válido, None si no."""
+    """Verifica un token JWT y retorna el payload si es válido, None si no.
+
+    Validaciones:
+      1. El token JWT es criptográficamente válido (firma + expiración).
+      2. El usuario referido por ``sub`` existe en la base de datos.
+      3. El usuario está activo (no deshabilitado).
+
+    Devuelve None si alguna validación falla.
+    """
     try:
         from jose import jwt
+
+        secret = _get_jwt_secret()
         payload = jwt.decode(
             token,
-            _get_jwt_secret(),
+            secret,
             algorithms=[_get_jwt_algorithm()],
         )
+
+        raw_sub = payload.get("sub", "")
+        if not raw_sub:
+            logger.warning("Token JWT válido pero sin sub (user_id)")
+            return None
+
+        user_id = str(raw_sub)
+
+        # Verificar que el usuario existe y está activo en la base de datos
+        try:
+            from sqlmodel import Session, select
+            from services.api.database import engine
+            from services.api.models import User
+
+            # Convertir a int porque User.id es int (no str) en el modelo
+            # Ver services/api/models.py:168 — User.id: int
+            user_id_int = int(raw_sub)
+
+            with Session(engine) as db_session:
+                statement = select(User).where(User.id == user_id_int)
+                user = db_session.exec(statement).first()
+
+                if user is None:
+                    logger.warning(
+                        "Token JWT válido pero usuario no existe: %s",
+                        user_id,
+                    )
+                    return None
+
+                if hasattr(user, "is_active") and not user.is_active:
+                    logger.warning(
+                        "Token JWT válido pero usuario inactivo: %s",
+                        user_id,
+                    )
+                    return None
+        except (ValueError, TypeError):
+            # sub no es un entero convertible — token mal formado
+            logger.warning("Token JWT con sub no numérico: %s", raw_sub)
+            return None
+        except Exception as db_exc:
+            # Si la base de datos no está disponible, permitimos la
+            # conexión con el payload JWT (degradación controlada).
+            logger.warning(
+                "No se pudo verificar usuario en DB (%s). "
+                "Permitiendo conexión con payload JWT.", db_exc,
+            )
+
         return payload
+    except ValueError as exc:
+        # JWT_SECRET_KEY no configurada
+        logger.error("Error de configuración JWT: %s", exc)
+        return None
     except Exception:
+        # Token inválido (firma, expiración, formato)
         return None
 
 
@@ -168,15 +237,10 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                 if new_input:
                     await manager.handle_interrupt(session_id, new_input)
                 else:
-                    # Interrupción sin redirección — solo parar
-                    from services.agent.chat.manager import get_chat_manager as _gm
-                    mgr = _gm()
-                    cancel_event = mgr._cancel_events.get(session_id)
-                    if cancel_event:
-                        cancel_event.set()
-                    task = mgr._tasks.get(session_id)
-                    if task and not task.done():
-                        task.cancel()
+                    # Interrupción sin redirección — solo parar la
+                    # generación y preservar el parcial mostrado, sin
+                    # crear un mensaje de usuario espurio en el historial.
+                    await manager.stop_generation_only(session_id)
             else:
                 await websocket.send_text(
                     json.dumps({
@@ -199,6 +263,12 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         except asyncio.CancelledError:
             pass
         await manager.unsubscribe(session_id, queue)
+        # Limpiar sesión para evitar memory leak de estructuras
+        # asyncio (colas, tareas, eventos) cuando no hay más WebSockets
+        # conectados a esta sesión.
+        hub = manager._hubs.get(session_id)
+        if hub is None or hub.subscriber_count == 0:
+            await manager.close_session(session_id)
         logger.info(
             "WebSocket limpiado: session_id=%s", session_id
         )

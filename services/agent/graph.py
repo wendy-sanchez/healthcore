@@ -364,6 +364,18 @@ def node_generate_answer(state: AgentState) -> dict[str, Any]:
     chunks = state.get("retrieved_chunks", [])
     memory_facts = state.get("memory_facts", [])
 
+    # Si ya hay una respuesta pre-cargada (desde Fase 1 del streaming),
+    # saltamos la regeneración y solo evaluamos memoria.
+    existing_answer = state.get("answer", "")
+    if existing_answer:
+        memory_context = _build_memory_context_text(memory_facts)
+        return {
+            "answer": existing_answer,
+            "memory_context": memory_context,
+            "routing_log": ["generate_answer → skip (pre-streamed)"],
+            "trace_events": [_make_trace_event("generate_answer", "skip", {"reason": "pre_streamed"})],
+        }
+
     if not chunks:
         return {
             "answer": (
