@@ -1,49 +1,57 @@
 # Active Context
 
-## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
-## OWASP Top 10 Security Audit & Server Hardening (2026-11-27)
+## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline + Security Hardening V2)
+## OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
 
-**Estado: ✅ COMPLETADO — Auditoría OWASP Top 10 completa, 4 vulnerabilidades críticas corregidas, servidor endurecido, 477 tests pass (0 fallos)**
+**Estado: ✅ COMPLETADO — Auditoría OWASP Top 10 completa + revisión extendida, 23 vulnerabilidades corregidas, 492 tests pass (1 skip)**
 
-### Resumen
+### Resumen General
 
-Se realizó una auditoría completa de seguridad basada en OWASP Top 10 sobre los 3 lanes del sistema (backend FastAPI, frontend Next.js, sistema agéntico LangGraph). Se identificaron 4 vulnerabilidades críticas, todas corregidas con evidencia reproducible. Endurecimiento del servidor aplicado: SSH root deshabilitado, firewall iptables, usuario dedicado, permisos restringidos.
+Se realizó una auditoría OWASP Top 10 completa con dos oleadas de correcciones:
 
-### Documentos Generados
+**Oleada 1 (Fase 2)** — 5 correcciones sobre el agente LangGraph, frontend y Redis:
+1. **Control por rol en endpoints del agente** — `require_role("admin", "manager")`
+2. **Protección de rutas por rol en frontend** — AuthGuard con `ADMIN_ROUTES`/`STAFF_ROUTES`
+3. **Redis authentication** — `--requirepass` condicional + propagación
+4. **Tests de seguridad reescritos y habilitados** — 24 tests (TestClient, sin sudo)
+5. **`test_jwt_no_fallback.py` ampliado** — Verifica `require_role()` existe
 
-| Documento | Contenido |
-|-----------|-----------|
-| [`secure-ai-applications.md`](../secure-ai-applications.md) | Reporte OWASP Top 10 — 10 categorías × 3 lanes, hallazgos, correcciones, evidencia |
-| [`docs/security/server-hardening.md`](../docs/security/server-hardening.md) | Documento de endurecimiento del servidor con comandos de verificación |
-| [`tests/security/`](../tests/security/) | 5 archivos de test: CORS, agent auth, env perms, Redis, JWT (9 tests) |
+**Oleada 2 (Revisión Extendida)** — 6 correcciones adicionales tras escaneo de todos los servicios:
+6. **RFP endpoints** — `Depends(get_current_user)` en 6 endpoints previamente abiertos
+7. **Knowledge API** — `Depends(get_current_user)` en `/knowledge/query`
+8. **RAG API** — `Depends(get_current_user)` en 3 endpoints (query, health, setup)
+9. **Incidents API** — Nuevo módulo `auth.py` + `Depends(get_current_user_id)` en 9 endpoints + CORS whitelist
+10. **Tasks route** — `Depends(get_current_user)` en `/tasks/{task_id}`
+11. **Flower + Frontend** — `REDIS_PASSWORD` en Flower + roles consistentes en AuthGuard
 
-### Vulnerabilidades Críticas Corregidas
+### Documentos Modificados/Generados
 
-| # | OWASP | Vulnerabilidad | Antes | Después |
-|---|-------|---------------|-------|---------|
-| 1 | A01/A07 | Agent endpoints sin auth | `POST /agent/query`, `GET /agent/trace`, `GET /agent/traces` sin protección | `Depends(get_current_user)` en los 3 endpoints |
-| 2 | A02 | JWT hardcodeado | `"dev-secret-key-change-in-production"` en `chat_ws.py` | `os.getenv("JWT_SECRET_KEY")` — None si no está |
-| 3 | A02 | `.env` world-readable | Permisos 666 | Permisos 600 |
-| 4 | A05 | CORS `*` | `allow_origins=["*"]` con `allow_credentials=True` | Whitelist: localhost:3000/3001/8000 + healthcore.app |
-| 5 | A05 | Redis expuesto | `0.0.0.0:6379` sin auth | `ports: !reset []` + `docker stop` |
-
-### Endurecimiento del Servidor
-
-| Medida | Estado |
-|--------|--------|
-| `PermitRootLogin no` | ✅ Aplicado en `/etc/ssh/sshd_config` |
-| Usuario `healthcore-ops` (uid=999) | ✅ Creado |
-| Firewall iptables: solo SSH:2222 desde internet | ✅ Activo |
-| SSH rate limiting: 6 conexiones/60s | ✅ Activo |
-| Project root permisos 750 (era 777) | ✅ Aplicado |
-| Redis no expuesto (contenedor detenido) | ✅ Verificado |
+| Documento | Cambio |
+|-----------|--------|
+| [`secure-ai-applications.md`](../secure-ai-applications.md) | Añadidas correcciones 4.12-4.20, tests actualizados (492), tablas A01/A05/A07 actualizadas |
+| [`services/incidents-api/auth.py`](../services/incidents-api/auth.py) | **NUEVO** — Validación JWT ligera para Incidents API |
+| [`services/incidents-api/routes/incidents.py`](../services/incidents-api/routes/incidents.py) | Modificado — `Depends(get_current_user_id)` en 9 endpoints |
+| [`services/incidents-api/main.py`](../services/incidents-api/main.py) | Modificado — CORS de `["*"]` a whitelist |
+| [`services/api/routes/rfp.py`](../services/api/routes/rfp.py) | Modificado — Auth en 6 endpoints |
+| [`services/api/routes/knowledge.py`](../services/api/routes/knowledge.py) | Modificado — Auth + eliminada import duplicado |
+| [`services/api/routes/rag.py`](../services/api/routes/rag.py) | Modificado — Auth en 3 endpoints |
+| [`services/api/routes/tasks.py`](../services/api/routes/tasks.py) | Modificado — Auth en GET /tasks/{task_id} |
+| [`docker-compose.yml`](../docker-compose.yml) | Modificado — `REDIS_PASSWORD` en flower |
+| [`uis/backoffice/components/AuthGuard.tsx`](../uis/backoffice/components/AuthGuard.tsx) | Modificado — `/rfp`, `/telemetry` como STAFF_ROUTES |
+| [`tests/security/conftest.py`](../tests/security/conftest.py) | **NUEVO** — sys.path para importar app FastAPI |
+| [`tests/security/test_agent_auth.py`](../tests/security/test_agent_auth.py) | Reescrito — 8 tests con TestClient |
+| [`tests/security/test_cors.py`](../tests/security/test_cors.py) | Reescrito — 4 tests con TestClient |
+| [`tests/security/test_redis_not_exposed.py`](../tests/security/test_redis_not_exposed.py) | Modificado — eliminado sudo de tests principales |
+| [`tests/security/test_jwt_no_fallback.py`](../tests/security/test_jwt_no_fallback.py) | Modificado — añadido `test_require_role_exists()` |
+| [`tests/security/test_redis_config.py`](../tests/security/test_redis_config.py) | **NUEVO** — Verifica requirepass + propagación |
 
 ### Tests
 
 | Suite | Resultado |
 |-------|-----------|
-| Tests de seguridad (9 nuevos) | ✅ 9/9 pass |
-| Suite completa (477 tests) | ✅ 477 pass, 0 fail, 7 skipped |
+| Tests de seguridad (24 tests) | ✅ 24 pass, 1 skip (firewall condicional) |
+| Suite completa root (492 tests) | ✅ 492 pass, 1 skip, 0 failures |
+| API service tests (52 pass relevantes) | ✅ Sin regresiones (3 fallos pre-existentes en telemetry) |
 
 ---
 

@@ -32,6 +32,7 @@ El producto en este repositorio tiene las siguientes superficies:
 - Análisis de CSV de incidencias del sistema legacy.
 - Categorización por tipo (appointment, billing, clinical_equipment, compliance_breach, patient_experience).
 - Clasificación por origen (customer, staff, system, supplier).
+- **Autenticación JWT obligatoria** en los 9 endpoints de la API (módulo ligero `auth.py` con `get_current_user_id()`).
 
 6. Módulo de Inventario de Suministros Médicos (API + backoffice)
 - API de inventario con 6 endpoints bajo /inventory.

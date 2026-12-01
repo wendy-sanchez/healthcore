@@ -103,6 +103,7 @@ class ReprocessResponse(BaseModel):
 async def upload_rfp(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
 ) -> UploadResponse:
     """Sube un PDF de RFP, crea un ticket y encola el pipeline async.
 
@@ -263,7 +264,10 @@ async def rfp_kpi_alert(
 
 
 @router.get("/tickets", response_model=TicketsListResponse)
-async def list_tickets(db: Session = Depends(get_db)) -> TicketsListResponse:
+async def list_tickets(
+    db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
+) -> TicketsListResponse:
     """Lista todos los tickets RFP."""
     tickets = db.exec(select(TicketDB).order_by(TicketDB.created_at.desc())).all()
 
@@ -298,7 +302,11 @@ async def list_tickets(db: Session = Depends(get_db)) -> TicketsListResponse:
 
 
 @router.get("/tickets/{ticket_id}", response_model=TicketDetailResponse)
-async def get_ticket(ticket_id: str, db: Session = Depends(get_db)) -> TicketDetailResponse:
+async def get_ticket(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
+) -> TicketDetailResponse:
     """Obtiene el detalle completo de un ticket RFP."""
     ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
     if not ticket:
@@ -371,7 +379,11 @@ async def get_ticket(ticket_id: str, db: Session = Depends(get_db)) -> TicketDet
 
 
 @router.post("/tickets/{ticket_id}/reprocess", response_model=ReprocessResponse)
-async def reprocess_ticket(ticket_id: str, db: Session = Depends(get_db)) -> ReprocessResponse:
+async def reprocess_ticket(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
+) -> ReprocessResponse:
     """Reintenta un ticket fallido o reabre un ticket descartado.
 
     Resetea el estado a 'analizando' y encola una nueva tarea Celery.
@@ -464,6 +476,7 @@ async def approve_ticket_department(
     department_id: str,
     body: ApproveRequest,
     db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
 ) -> dict:
     """Registra una aprobación/rechazo de un departamento del pipeline Parte 3.
 
@@ -588,6 +601,7 @@ async def approve_ticket_department(
 async def get_ticket_approvals(
     ticket_id: str,
     db: Session = Depends(get_db),
+    _user = Depends(get_current_user),
 ) -> ApprovalsListResponse:
     """Obtiene el historial de aprobaciones de todos los departamentos de un ticket."""
     ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
