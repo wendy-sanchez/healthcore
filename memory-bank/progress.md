@@ -209,27 +209,56 @@
   - Bug 2: `route_after_generate` ahora considera `tool_errors` además de `tool_results` para decidir si va a `synthesize_tool_answer`.
   - Bug 3: `node_synthesize_tool_answer` incluye la respuesta RAG en modo combinado aun si la tool falla (antes mostraba solo error y omitía el RAG).
 
-### Hito 9 · RFP Pipeline — Parte 3: Aprobación Humana, Arbitraje y Síntesis (2026-11-27)
+### Hito 9 · RFP Pipeline — Parte 3: Aprobación Humana, Arbitraje y Síntesis (2026-11-27 → Dic 2026)
 
 - **Completado**: Pipeline completo de 9 nodos integrado (Partes 1+2+3):
   - Nodo 9 en `data/pipelines/rfp_intake/graph.py` que ejecuta Part 3 cuando `final_status == "needs_human_review"`
   - Checkpoint scoped por ticket: `data/checkpoints/{ticket_id}.db` (no más `/tmp/healthcore_part3_checkpoints.db`)
-  - Checkpointer dual: SQLite para estado interno de Part 3 + PostgreSQL para estado oficial (`TicketDB`, `DepartmentSectionDB`)
+  - Checkpointer SQLite para estado interno de Part 3 + PostgreSQL para estado oficial (`TicketDB`, `DepartmentSectionDB`)
   - 3 endpoints FastAPI: `POST /approve`, `GET /approvals`, `GET /pending-approvals`
   - Columnas PostgreSQL migradas: `final_document_path`, `part3_completed_at`, `generation_status`, `generation_iteration`
 
-- **Completado**: 3 bugs de producción encontrados y corregidos:
+- **Completado (Nov 2026)**: 3 bugs de producción originales corregidos:
   1. 🔴 **Columnas faltantes en PostgreSQL** — migradas contra Supabase (4 ALTER TABLE)
   2. 🟡 **Checkpoint path sin scope** — ahora `data/checkpoints/{ticket_id}.db`
   3. 🟢 **markitdown[pdf] no instalado** — instalado para mejor conversión
 
-- **Completado**: Script E2E `scripts/test_full_parts_123_e2e.py` con 21 tests que cubren:
-  - Part 1: clasificación, metadatos, workers (3/3)
-  - Part 2: ciclo generador-evaluador con LLM real DeepSeek v4 Flash (2/2)
-  - Part 3: conflictos, arbitraje, aprobaciones, síntesis (8/8)
-  - DB Persistence: escritura/lectura post-Part3 (4/4)
-  - Edge Cases: resume, concurrencia, handoff (4/4)
-  - **21/21 ALL PASS** con LLM real
+- **Completado (Dic 2026) — 4 nuevos bugs corregidos (batch bug-fix)**:
+  4. 🔴 **Duplicación en resume**: detect_conflicts y arbitrage se re-ejecutaban en cada resume de aprobación. Fix: campo `executed_nodes: List[str]` en `Part3PipelineState` + guardas `if "node" in state.executed_nodes: return` al inicio de cada nodo mutables.
+  5. 🟡 **Límite de iteración no aplicado**: `MAX_APPROVAL_ITERATIONS = 3` definido pero nunca usado. Fix: `arbitrate_conflict()` recibe `iteration_count` y `max_iterations`; `run_part3_pipeline()` enforcea el límite antes de ejecutar.
+  6. 🟡 **Checkpoint partido**: pipeline guardaba en `ticket_id` pero `handle_approval_response()` cargaba desde `{ticket_id}:{department_id}`. Fix: unificar a checkpoint scoped por ticket. `handle_approval_response()` usa `checkpointer.get(ticket_id)` sin `department_id`.
+  7. 🟡 **Terminación prematura**: `request_approvals_node` ejecutado múltiples veces podía activar síntesis antes de 3 aprobaciones. Fix: resume-safety evita re-ejecución de request_approvals_node.
+
+- **Completado**: 6 nuevos tests de regresión en `agentic_workflows_part3/test_part3.py`:
+  1. `test_resume_does_not_duplicate_conflicts`
+  2. `test_resume_all_three_approvals_no_duplication`
+  3. `test_iteration_limit_enforced_via_arbitrate_conflict`
+  4. `test_pipeline_enforces_iteration_limit`
+  5. `test_unified_checkpoint_is_ticket_scoped`
+  6. `test_no_premature_termination`
+
+- **Completado**: Archivos modificados:
+  - `models_part3.py` — Añadidos `executed_nodes`, `approval_iteration` a `Part3PipelineState`
+  - `graph_nodes.py` — Resume-safety guards en 4 nodos; `arbitrage_node()` pasa iteration count
+  - `arbitration.py` — `arbitrate_conflict()` reescrito con `iteration_count` y `max_iterations`
+  - `graph.py` — Checkpoint unificado, límite de iteración, sin department_id en `handle_approval_response()`
+  - `agentic-workflows.md` — Secciones de documentación actualizadas
+
+- **Completado**: Verificación con PDFs reales (3 archivos de `rfp-requests/healthcore/`):
+  - `healthcore-request-1.pdf` (Meridian US) → 13/13 ✅
+  - `healthcore-request-2.pdf` (Thames Valley UK) → 13/13 ✅
+  - `healthcore-request-3.pdf` (MedFlow EHR pitch) → 12/13 (rechazado correctamente por clasificador) ✅
+  - 6 integraciones descubiertas y corregidas durante la prueba (firmas de funciones, tipos Pydantic vs dict, etc.)
+
+- **Completado**: Estado de tests:
+  - Part 3 unitarios: **19/19 PASS** (13 originales + 6 regression)
+  - Part 3 integración: **19/19 PASS**
+  - **Total Part 3: 38 tests**
+  - **E2E: 21/21 ALL PASS** con LLM real
+
+- **Completado**: Documentación actualizada:
+  - `agentic-workflows.md` — Tablas de tests actualizadas (19+19 Part 3), secciones de resume-safety, iteration limit, unified checkpoint, código de ejemplo actualizado
+  - `memory-bank/` — Este archivo actualizado con todos los cambios
 
 ### Hito 9 · RFP Pipeline — Parte 2: Generación y Evaluación de Borradores (2026-11-24)
 

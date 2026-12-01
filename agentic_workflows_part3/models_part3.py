@@ -161,6 +161,18 @@ class Part3PipelineState(BaseModel):
     
     final_document: Optional[FinalDocument] = None
     
+    # ---------- Tracking fields for resumability & iteration limits ----------
+    executed_nodes: List[str] = Field(
+        default_factory=list,
+        description="Nodes already completed in this ticket's workflow. "
+                    "Prevents re-execution on resume.",
+    )
+    approval_iteration: int = Field(
+        default=0,
+        description="Number of times the approval cycle has been attempted. "
+                    "Used to enforce MAX_APPROVAL_ITERATIONS.",
+    )
+    
     created_at_utc: datetime = Field(default_factory=datetime.utcnow)
     updated_at_utc: datetime = Field(default_factory=datetime.utcnow)
     execution_trace: List[Dict[str, Any]] = Field(default_factory=list)

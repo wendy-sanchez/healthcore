@@ -53,7 +53,17 @@ def detect_conflicts_node(state: Part3PipelineState) -> Dict[str, Any]:
     - phi-detected: Any department section has contains_phi=true or PHI patterns
     - baa-dpa-mismatch: US client without BAA or UK client without DPA
     - capacity-vs-population: Clinical capacity < population or missing data
+    
+    Resume-safe: if 'detect_conflicts' already in state.executed_nodes, skips
+    re-execution to avoid duplicating conflicts on resume.
     """
+    # ---- RESUME SAFETY: skip if already executed ----
+    if "detect_conflicts" in state.executed_nodes:
+        return {
+            "detected_conflicts": state.detected_conflicts,
+            "execution_trace": state.execution_trace,
+        }
+    
     start = time.time()
     conflicts: List[ConflictState] = []
     
@@ -164,6 +174,8 @@ def detect_conflicts_node(state: Part3PipelineState) -> Dict[str, Any]:
     
     # Update state
     state.detected_conflicts.extend(conflicts)
+    if "detect_conflicts" not in state.executed_nodes:
+        state.executed_nodes.append("detect_conflicts")
     duration_ms = (time.time() - start) * 1000
     add_trace(
         state,
@@ -185,61 +197,48 @@ def arbitrage_node(state: Part3PipelineState) -> Dict[str, Any]:
     """
     Process detected conflicts with fixed arbiters (not LLM voting).
     For each conflict, make a decision (APPROVE, REQUEST_CHANGES, REJECT).
+    Enforces MAX_APPROVAL_ITERATIONS by delegating to arbitrate_conflict().
     
-    This is a simplified simulation; in production, would wait for human input.
+    Resume-safe: if 'arbitrage' already in state.executed_nodes, skips
+    re-execution to avoid duplicating arbitrage outcomes on resume.
     """
+    from .arbitration import arbitrate_conflict, ARBITRATION_MAPPING
+    
+    # ---- RESUME SAFETY: skip if already executed ----
+    if "arbitrage" in state.executed_nodes:
+        return {
+            "arbitrage_outcomes": state.arbitrage_outcomes,
+            "execution_trace": state.execution_trace,
+        }
+    
     start = time.time()
     outcomes: List[ArbitrageOutcome] = []
     
     for conflict in state.detected_conflicts:
-        # Simulate arbitrage decision based on trigger type
-        if conflict.trigger_id == ConflictTrigger.PHI_DETECTED:
-            # PHI is non-negotiable: parada dura
-            decision = ArbitrageDecision.REJECT
-            rationale = "PHI detected in proposal: cannot proceed. Sections must be redacted."
-            next_step = "request_changes_all_departments"
-        
-        elif conflict.trigger_id == ConflictTrigger.BAA_DPA_MISMATCH:
-            # Missing contractual clause: forced request_changes
-            decision = ArbitrageDecision.REQUEST_CHANGES
-            details = conflict.details
-            if details.get("client_country") == "US":
-                rationale = "US client requires BAA. Compliance must add Business Associate Agreement clause."
-            else:
-                rationale = "UK client requires DPA. Compliance must add Data Processing Agreement per UK GDPR."
-            next_step = "resume_generation_compliance"
-        
-        elif conflict.trigger_id == ConflictTrigger.CAPACITY_VS_POPULATION:
-            # Capacity issue: allow continuation but flag for decision
-            decision = ArbitrageDecision.REQUEST_CHANGES
-            details = conflict.details
-            population = details.get("covered_population", "unknown")
-            rationale = f"Clinical capacity may not support {population} employees. Recommend: reduce scope or add sites."
-            next_step = "resume_generation_revenue_clinical"
-        
-        else:
-            decision = ArbitrageDecision.APPROVE
-            rationale = "Conflict resolved by default approval"
-            next_step = "continue"
-        
-        outcome = ArbitrageOutcome(
-            conflict_id=conflict.trigger_id,
-            decision=decision,
-            rationale=rationale,
-            arbitrated_by=conflict.arbiter_assigned,
-            arbitrated_at_utc=datetime.utcnow(),
-            next_step=next_step,
+        # Use arbitrate_conflict from arbitration.py which enforces max_iterations
+        outcome = arbitrate_conflict(
+            ticket_id=state.ticket_id,
+            conflict={
+                "trigger_id": conflict.trigger_id,
+                "affected_departments": conflict.affected_departments,
+                "details": conflict.details,
+            },
+            iteration_count=state.approval_iteration + 1,
+            max_iterations=MAX_APPROVAL_ITERATIONS,
         )
         outcomes.append(outcome)
     
     # Update state
     state.arbitrage_outcomes.extend(outcomes)
+    state.approval_iteration += 1
+    if "arbitrage" not in state.executed_nodes:
+        state.executed_nodes.append("arbitrage")
     duration_ms = (time.time() - start) * 1000
     add_trace(
         state,
         node_name="arbitrage",
         agent_id=None,
-        input_summary=f"{len(state.detected_conflicts)} conflicts",
+        input_summary=f"{len(state.detected_conflicts)} conflicts (iter {state.approval_iteration}/{MAX_APPROVAL_ITERATIONS})",
         output_summary=f"{len(outcomes)} arbitrage decisions",
         duration_ms=duration_ms,
     )
@@ -258,10 +257,20 @@ def request_approvals_node(state: Part3PipelineState, checkpointer=None) -> Dict
     
     Each department is handled independently (no blocking between depts).
     
+    Resume-safe: if 'request_approvals' already in state.executed_nodes, skips
+    re-execution to avoid re-creating interrupt states on resume.
+    
     Args:
         state: Part3PipelineState
         checkpointer: Optional Part3SQLiteCheckpointer to persist checkpoints per department
     """
+    # ---- RESUME SAFETY: skip if already executed ----
+    if "request_approvals" in state.executed_nodes:
+        return {
+            "interrupted_departments": state.interrupted_departments,
+            "execution_trace": state.execution_trace,
+        }
+    
     start = time.time()
     
     # List departments that need approval
@@ -300,10 +309,9 @@ def request_approvals_node(state: Part3PipelineState, checkpointer=None) -> Dict
         print(f"  Approver: {approver_info.get('name', 'Unknown')}")
         print(f"  Eval: {eval_summary[:100]}...")
     
-    # SAVE CHECKPOINTS for each interrupted department
-    if checkpointer:
-        for dept_id in state.interrupted_departments.keys():
-            checkpointer.put(ticket_id=state.ticket_id, state_dict=state.model_dump(), department_id=dept_id)
+    # Mark node as executed (used for resume-safety checks)
+    if "request_approvals" not in state.executed_nodes:
+        state.executed_nodes.append("request_approvals")
     
     duration_ms = (time.time() - start) * 1000
     add_trace(
@@ -350,7 +358,17 @@ def synthesize_document_node(state: Part3PipelineState) -> Dict[str, Any]:
     """
     After all approvals collected, synthesize the final proposal document.
     Consolidates approved sections with metadata and generates output.
+    
+    Resume-safe: if 'synthesize_document' already in state.executed_nodes, skips
+    re-execution to avoid duplicate documents on resume.
     """
+    # ---- RESUME SAFETY: skip if already executed ----
+    if "synthesize_document" in state.executed_nodes:
+        return {
+            "final_document": state.final_document,
+            "execution_trace": state.execution_trace,
+        }
+    
     start = time.time()
     
     part2_departments = state.part2_handoff.get("departments", [])
@@ -391,6 +409,8 @@ def synthesize_document_node(state: Part3PipelineState) -> Dict[str, Any]:
     
     state.final_document = document
     state.all_departments_approved = True
+    if "synthesize_document" not in state.executed_nodes:
+        state.executed_nodes.append("synthesize_document")
     
     duration_ms = (time.time() - start) * 1000
     add_trace(

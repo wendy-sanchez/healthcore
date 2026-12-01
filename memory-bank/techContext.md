@@ -148,11 +148,12 @@
 5. Priorizar funciones puras para lógica de negocio en src/utils.
 6. Validar en el borde con Pydantic: las reglas de negocio del CONTEXT (moneda por país, tarifa positiva, enums de estado y categoría) se rechazan con 422 antes de tocar TinyDB.
 7. Baja lógica en el directorio de proveedores: DELETE no borra, marca `archived_at`. `status` conserva únicamente los valores del CONTEXT.
-### Part 3 — Checkpointer Dual
+### Part 3 — Persistencia
 
-Part 3 usa un sistema de persistencia dual:
+Part 3 usa persistencia en dos capas:
 
-1. **SQLite (checkpointer interno)**: Namespacing `rfp-{ticket_id}:{department_id}` para estado interno de cada departamento (checkpoints, approval_history, arbitrage_history). Rápido, sin dependencias externas. Persiste en disco, sobrevive reinicios.
+1. **SQLite (checkpointer interno, ticket-scoped)**: Un solo archivo `data/checkpoints/{ticket_id}.db` por ticket. **Sin namespacing por departamento** — todo el `Part3PipelineState` se guarda/carga usando `ticket_id` como única clave. Contiene 3 tablas: `checkpoints` (estado completo), `approval_history` (decisiones humanas), `arbitrage_history` (decisiones de arbitraje). 
+   - **Cambio importante**: Originalmente usaba namespacing `rfp-{ticket_id}:{department_id}` para split ticket/departamento, pero esto causaba un bug donde el pipeline guardaba en `ticket_id` y cargaba desde `{ticket_id}:{department_id}`. Corregido a checkpoint unificado ticket-scoped.
 2. **PostgreSQL vía `Session(engine)` (persistencia oficial)**: `DepartmentSectionDB.approval_status/approver/approved_at` registran aprobaciones, `TicketDB.status/final_document_path/part3_completed_at` trackean el estado del ticket.
 
 ### Flujo de estados del ticket (completo)
@@ -184,11 +185,11 @@ El Nodo 9 se ejecuta solo cuando `final_status == "needs_human_review"`:
 
 ### Módulos de Parte 3
 
-- `agentic_workflows_part3/models_part3.py` — 7 estados lifecycle, 4 enums, 6 modelos Pydantic + `add_trace()` helper
-- `agentic_workflows_part3/checkpointer.py` — `Part3SQLiteCheckpointer` con 3 tablas (checkpoints, approval_history, arbitrage_history)
-- `agentic_workflows_part3/graph_nodes.py` — 5 nodos LangGraph + routing function, 3 fixed arbiters del CONTEXT
-- `agentic_workflows_part3/graph.py` — `Part3Pipeline` class con `_build_graph()`, `run_part3_pipeline()`, `handle_approval_response()`
-- `agentic_workflows_part3/arbitration.py` — Reglas deterministas, fixed arbiters (nunca LLM consensus)
+- `agentic_workflows_part3/models_part3.py` — 7 estados lifecycle, 4 enums, 6 modelos Pydantic + `add_trace()` helper. Incluye `executed_nodes: List[str]` y `approval_iteration: int` en `Part3PipelineState` para resume-safety y límite de iteración.
+- `agentic_workflows_part3/checkpointer.py` — `Part3SQLiteCheckpointer` con 3 tablas (checkpoints, approval_history, arbitrage_history). Ticket-scoped (sin split por departamento).
+- `agentic_workflows_part3/graph_nodes.py` — 5 nodos LangGraph + routing function, 3 fixed arbiters del CONTEXT. Cada nodo mutable tiene guarda de resume (`if "node" in state.executed_nodes: return`).
+- `agentic_workflows_part3/graph.py` — `Part3Pipeline` class con `_build_graph()`, `run_part3_pipeline()` (con verificación de iteration limit), `handle_approval_response()` (carga checkpoint sin department_id).
+- `agentic_workflows_part3/arbitration.py` — Reglas deterministas, fixed arbiters (nunca LLM consensus). `arbitrate_conflict()` recibe `iteration_count` y `max_iterations`.
 ## Patrones de Persistencia (PostgreSQL via SQLModel)
 
 ### Sesión con Context Manager

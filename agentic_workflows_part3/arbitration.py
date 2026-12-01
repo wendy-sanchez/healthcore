@@ -1,6 +1,10 @@
 """
 Arbitration node — Explicit conflict resolution per CONTEXT §7.
 Routes to fixed arbiter (not LLM consensus).
+
+This module provides `arbitrate_conflict` which enforces
+MAX_APPROVAL_ITERATIONS and returns a properly-constructed
+ArbitrageOutcome compatible with Part3PipelineState.
 """
 
 from typing import Dict, Any, List, Optional
@@ -18,22 +22,21 @@ class ArbitrationRule(str, Enum):
 
 
 ARBITRATION_MAPPING = {
-    # (trigger, details_key) → (rule, arbiter_name, decision)
     ConflictTrigger.PHI_DETECTED: {
         "rule": ArbitrationRule.CONTEXT_PHI_REJECTION,
-        "arbiter": "Claire Whitfield",  # Compliance from CONTEXT.md §2
+        "arbiter": "Claire Whitfield",
         "decision": ArbitrageDecision.REJECT,
         "explanation": "PHI detected in draft — cannot proceed. Manual review required by Compliance.",
     },
     ConflictTrigger.BAA_DPA_MISMATCH: {
         "rule": ArbitrationRule.CONTEXT_BAA_MISSING_US,
-        "arbiter": "Claire Whitfield",  # Compliance from CONTEXT.md §2
+        "arbiter": "Claire Whitfield",
         "decision": ArbitrageDecision.REQUEST_CHANGES,
         "explanation": "Missing BAA/DPA for client country. Request changes before approval.",
     },
     ConflictTrigger.CAPACITY_VS_POPULATION: {
         "rule": ArbitrationRule.CONTEXT_CAPACITY_TO_WAREHOUSE,
-        "arbiter": "Tom Callahan",  # Revenue from CONTEXT.md §2
+        "arbiter": "Tom Callahan",
         "decision": ArbitrageDecision.REQUEST_CHANGES,
         "explanation": "Capacity insufficient for covered population. Request changes to scope.",
     },
@@ -48,15 +51,17 @@ def arbitrate_conflict(
 ) -> ArbitrageOutcome:
     """
     Deterministic arbitration per conflict trigger.
+    Enforces iteration limit — when max_iterations is reached,
+    escalates to manual review (REJECT + escalate_to_manual_review).
     
     Args:
         ticket_id: RFP ticket ID
         conflict: ConflictState dict (trigger_id, affected_departments, details)
-        iteration_count: Current approval iteration
-        max_iterations: Max allowed iterations (default 3)
+        iteration_count: Current approval iteration (1-based)
+        max_iterations: Max allowed iterations (default 3; matches MAX_APPROVAL_ITERATIONS)
     
     Returns:
-        ArbitrageOutcome with rule, arbiter, decision, next_action
+        ArbitrageOutcome with conflict_id, decision, rationale, arbitrated_by, next_step
     """
     trigger = conflict.get("trigger_id")
     if trigger not in ARBITRATION_MAPPING:
@@ -64,23 +69,28 @@ def arbitrate_conflict(
     
     mapping = ARBITRATION_MAPPING[trigger]
     
-    # If at max iterations, escalate to manual review
+    # --- Enforce iteration limit ---
     if iteration_count >= max_iterations:
         decision = ArbitrageDecision.REJECT
-        next_action = "escalate_to_manual_review"
-        explanation = f"Max iterations ({max_iterations}) reached. Escalating to manual review."
+        next_step = "escalate_to_manual_review"
+        rationale = (
+            f"Max iterations ({max_iterations}) reached for {trigger.value}. "
+            f"Escalating to manual review. Last arbiter: {mapping['arbiter']}."
+        )
     else:
         decision = mapping["decision"]
-        next_action = "request_changes" if decision == ArbitrageDecision.REQUEST_CHANGES else "reject"
-        explanation = mapping["explanation"]
+        next_step = (
+            "request_changes"
+            if decision == ArbitrageDecision.REQUEST_CHANGES
+            else "reject"
+        )
+        rationale = mapping["explanation"]
     
     return ArbitrageOutcome(
         conflict_id=trigger,
-        departments=conflict.get("affected_departments", []),
-        arbiter=mapping["arbiter"],
-        rule=mapping["rule"],
-        resolution=explanation,
-        next_action=next_action,
-        decided_at_utc=datetime.utcnow(),
-        iteration=iteration_count,
+        decision=decision,
+        rationale=rationale,
+        arbitrated_by=mapping["arbiter"],
+        arbitrated_at_utc=datetime.utcnow(),
+        next_step=next_step,
     )

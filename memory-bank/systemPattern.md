@@ -408,6 +408,46 @@ La transformación se hace en `routes/rfp.py` al serializar la respuesta del end
 - Esto mantiene la convención de Next.js (prefijo `/api`) sin obligar al backend a usar ese prefijo.
 - El route handler de upload deshabilita `bodyParser` para permitir el multipart/form-data del PDF.
 
+## Patrones del RFP Pipeline (Hito 9 · Partes 2 y 3)
+
+### 49) Patrón: Checkpoint unificado ticket-scoped (Part 3)
+- `data/checkpoints/{ticket_id}.db` — un solo archivo SQLite por ticket, sin namespacing por departamento.
+- El checkpointer (`Part3SQLiteCheckpointer`) guarda/carga el `Part3PipelineState` completo usando `ticket_id` como única clave.
+- `handle_approval_response()` carga el checkpoint con `checkpointer.get(ticket_id)` — no usa `department_id` en la key.
+- Contiene 3 tablas: `checkpoints` (estado completo), `approval_history` (decisiones humanas), `arbitrage_history` (decisiones de arbitraje).
+- Esto resuelve el bug de "split checkpoint" donde el pipeline guardaba en `ticket_id` pero cargaba desde `{ticket_id}:{department_id}`.
+
+### 50) Patrón: Resume-safety con executed_nodes (Part 3)
+- `Part3PipelineState.executed_nodes: List[str]` rastrea qué nodos se han completado en la sesión actual.
+- Cada nodo mutable del grafo (detect_conflicts, arbitrage, request_approvals, synthesize_document) comienza con una guarda:
+  ```python
+  if "node_name" in state.executed_nodes:
+      return {"executed_nodes": state.executed_nodes}
+  ```
+- Después de ejecutar, cada nodo se marca: `state.executed_nodes.append("node_name")`.
+- Esto garantiza que al reanudar (resume) tras una interrupción de aprobación, los nodos ya ejecutados no se duplican.
+- Patrón idempotente: cada nodo es seguro para re-ejecutar porque salta si ya está en `executed_nodes`.
+
+### 51) Patrón: Iteration limit en arbitraje (Part 3)
+- `MAX_APPROVAL_ITERATIONS = 3` definido como constante en `graph_nodes.py`.
+- `arbitrate_conflict()` recibe `iteration_count` y `max_iterations`; cuando `iteration_count >= max_iterations`, retorna un `ArbitrageOutcome` con `resolution = "ESCALATED"` y `reason = "Max approval iterations reached"`.
+- `run_part3_pipeline()` en `graph.py` verifica antes de ejecutar: si `state.approval_iteration >= MAX_APPROVAL_ITERATIONS`, retorna estado de error.
+- Esto previene ciclos infinitos de conflicto→arbitraje→re-aprobación.
+
+### 52) Patrón: Detección determinista de conflictos (Part 3)
+- `detect_conflicts_node()` en `graph_nodes.py` escanea el handoff de Part 2 buscando 3 triggers:
+  1. **PHI_DETECTED**: si el clinical summary contiene `"PHI"` o `"phi"` como token.
+  2. **BAA_DPA_MISMATCH**: si compliance menciona `"BAA"` pero el país es UK (debería ser DPA), o viceversa.
+  3. **CAPACITY_VS_POPULATION**: si revenue menciona capacidad y clinical menciona población, y hay disparidad.
+- Es determinista (sin LLM) — usa matching de strings y metadatos del handoff.
+- Los conflictos se asignan a arbiters fijos: Claire Whitfield para PHI/BAA-DPA, Tom Callahan para capacity-vs-population.
+
+### 53) Patrón: Síntesis final multi-departamento con protección de no-ejecución (Part 3)
+- `synthesize_document_node()` solo se ejecuta cuando **todos** los departamentos han aprobado (`all_departments_approved=True`).
+- Construye un `FinalDocument` con: metadata del ticket, executive summary (del handoff de Part 2), secciones aprobadas por departamento, decisiones de arbitraje, y metadatos de aprobación.
+- La guarda de resume-safety evita que `request_approvals_node` se ejecute múltiples veces, previniendo terminación prematura.
+- `check_approvals_complete()` es una función routing (no nodo) que evalúa: si `all(state.department_approvals.values())` → True (ir a synthesize), sino → END (esperar más aprobaciones).
+
 ### 39) Patrón: Reintentos con backoff exponencial y jitter
 - **`autoretry_for=(Exception,)`**: reintenta automáticamente ante cualquier excepción.
 - **`max_retries=3`**: máximo 3 intentos totales (1 original + 2 reintentos).

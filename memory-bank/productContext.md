@@ -147,16 +147,19 @@ El producto en este repositorio tiene las siguientes superficies:
 - **Consistencia de datos**: los valores derivados (denial rates, no-show costs) se calculan una sola vez por render (useMemo) y no cambian durante la vida de la página, incluso si hay re-renders parciales.
 - **Frescura de datos en dashboards**: el resumen de incidencias y la lista de productos pueden tener hasta 30-60 segundos de desfase (caché). Esto es aceptable para dashboards operativos donde la inmediatez no es crítica.
 
-13. **RFP Pipeline — Partes 1, 2 y 3: Clasificación, Generación de Borradores y Aprobación Humana (Nov 2026)**
+13. **RFP Pipeline — Partes 1, 2 y 3: Clasificación, Generación de Borradores y Aprobación Humana (Nov-Dic 2026)**
 - **Pipeline completo de 9 nodos LangGraph** que procesa solicitudes RFP (Request for Proposal) desde PDF hasta documento final aprobado:
   - **Parte 1**: Conversión PDF→Markdown (con markitdown[pdf]), extracción de metadatos, clasificación, descomposición por departamento, workers por departamento y síntesis.
-  - **Parte 2**: Ciclo generador-evaluador de borradores por departamento con LLM real (DeepSeek v4 Flash via 4Geeks AI). Evaluadores async en paralelo (readability, relevance, compliance).
-  - **Parte 3**: Aprobación humana con checkpoints scoped por ticket, arbitraje (PHI, BAA/DPA, Capacity), síntesis final y generación de documento completo.
+  - **Parte 2**: Ciclo generador-evaluador de borradores por departamento con LLM real (DeepSeek v4 Flash via 4Geeks AI). Evaluadores async en paralelo (readability, relevance, compliance). Persistencia en tiempo real via 4 helpers PostgreSQL en `cycle.py`.
+  - **Parte 3**: Aprobación humana con checkpoints scoped por ticket (unificado, sin split por departamento), resume-safety via `executed_nodes`, iteration limit (`MAX_APPROVAL_ITERATIONS=3`), arbitraje (PHI, BAA/DPA, Capacity), síntesis final y generación de documento completo.
 - **Estados del ticket**: `nuevo → analizandose → analisis_completo → generando_borrador → en_evaluacion → needs_human_review → arbitrando → esperando_aprobacion / parcialmente_aprobado → produciendo → terminado`
-- **Persistencia dual**: SQLite para checkpoints de Part 3 (en `data/checkpoints/{ticket_id}.db`) + PostgreSQL (Supabase) para estado oficial (TicketDB, DepartmentSectionDB).
+- **Persistencia**: SQLite para checkpoints de Part 3 (en `data/checkpoints/{ticket_id}.db`, ticket-scoped, sin namespacing por departamento) + PostgreSQL (Supabase) para estado oficial (TicketDB, DepartmentSectionDB).
 - **3 endpoints Part 3**: `POST /approve`, `GET /approvals`, `GET /pending-approvals`
-- **Tests**: 21 tests E2E que cubren Part 1, 2, 3, persistencia y edge cases. **21/21 ALL PASS** con LLM real.
-- **Bugs corregidos en producción**: migración de columnas PG (`final_document_path`, `part3_completed_at`, `generation_status`, `generation_iteration`), checkpoint scoped por ticket, markitdown[pdf] instalado.
+- **Tests**: 19 unit + 19 integration = **38 tests Part 3** + 21 tests E2E que cubren Part 1, 2, 3, persistencia y edge cases. **All PASS** con LLM real.
+- **Bugs corregidos (7 totales)**:
+  - Originales: migración de columnas PG, checkpoint scoped por ticket, markitdown[pdf] instalado.
+  - **Batch Diciembre 2026**: Resume-safety (`executed_nodes`), iteration limit (`arbitrate_conflict()`), unified checkpoint, no premature termination.
+- **Verificado con PDFs reales**: 3 archivos de `rfp-requests/healthcore/` procesados exitosamente (Meridian US, Thames Valley UK, MedFlow EHR pitch rechazado correctamente).
 
 ## Usuarios clave
 - **Sistema de preguntas y respuestas** basado en Retrieval-Augmented Generation (RAG) que permite al equipo de HealthCore consultar en lenguaje natural las políticas documentadas de la clínica.

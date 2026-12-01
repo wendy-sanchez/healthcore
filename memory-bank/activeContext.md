@@ -1,5 +1,13 @@
 # Active Context
 
+## Contexto de Sesión — Diciembre 2026 (Part 3 Bug-fix batch)
+
+**Último objetivo completado**: Corrección de 4 bugs en Part 3 (Resume-safety, iteration limit, unified checkpoint, no premature termination). Verificación con PDFs reales. Actualización de documentación y memory-bank.
+
+**Branch activo**: `agentic-workflows`
+
+---
+
 ## Persistencia en Tiempo Real (PostgreSQL) — Parte 2 (2026-11-25)
 
 **Fix completo del bug de persistencia: la Parte 2 ahora persiste cada estado del ciclo generador-evaluador en PostgreSQL en tiempo real.**
@@ -50,10 +58,76 @@ Archivo: `tests/test_part2_persistence.py`
 | `test_pipeline_tracks_iterations` | Persiste en cada iteración |
 | `test_pipeline_engine_none` | engine=None no crashea |
 
-### Resultados
-- ✅ **81/81 tests RFP pasando** (10 persistence + 28 Part 2 + 43 classifier/workers/generators/evaluators)
-- ✅ **Total global RFP: 369 tests** (antes 357)
-- ✅ **Parte 2: 66 tests** (antes 54: 27 generators + 19 evaluators + 8 nuevos en previous + 10 persistence + falta de part2)
+---
+
+## 4 Nuevos Bugs Corregidos en Part 3 (Diciembre 2026)
+
+| # | Bug | Severidad | Fix |
+|---|-----|-----------|-----|
+| 4 | **Duplicación en resume**: detect_conflicts y arbitrage se re-ejecutaban en cada resume de aprobación | 🔴 CRITICAL | `executed_nodes: List[str]` en `Part3PipelineState` + guardas `if "node" in state.executed_nodes: return` al inicio de cada nodo |
+| 5 | **Límite de iteración no aplicado**: `MAX_APPROVAL_ITERATIONS = 3` definido pero nunca usado | 🟡 MEDIUM | `arbitrate_conflict()` recibe `iteration_count` y `max_iterations`; `run_part3_pipeline()` enforcea el límite antes de ejecutar |
+| 6 | **Checkpoint partido**: pipeline guardaba en ticket scope, `handle_approval_response()` cargaba desde `{ticket_id}:{department_id}` | 🟡 MEDIUM | `handle_approval_response()` usa `checkpointer.get(ticket_id)` sin `department_id` — checkpoint unificado |
+| 7 | **Terminación prematura**: request_approvals_node ejecutado múltiples veces podía activar síntesis antes de 3 aprobaciones | 🟡 MEDIUM | Resume-safety evita re-ejecución de request_approvals_node |
+
+### Archivos modificados
+
+| Archivo | Cambios |
+|---------|---------|
+| `agentic_workflows_part3/models_part3.py` | Añadidos `executed_nodes: List[str]` y `approval_iteration: int` a `Part3PipelineState` |
+| `agentic_workflows_part3/graph_nodes.py` | Resume-safety: `if "node_name" in state.executed_nodes: return` en 4 nodos; cada nodo marca su ejecución; `arbitrage_node()` pasa `iteration_count` a `arbitrate_conflict()` |
+| `agentic_workflows_part3/arbitration.py` | `arbitrate_conflict()` reescrito: retorna `ArbitrageOutcome`, integra `iteration_count` y `max_iterations` |
+| `agentic_workflows_part3/graph.py` | `_load_or_create_state()`: siempre carga del checkpoint scoped por ticket; `run_part3_pipeline()` enforcea límite de iteración; `handle_approval_response()` usa `checkpointer.get(ticket_id)` sin `department_id` |
+| `agentic-workflows.md` | Documentación actualizada con secciones de resume-safety, iteration limit, unified checkpoint, tablas de tests actualizadas |
+
+### Tests añadidos (6 nuevos de regresión en `test_part3.py`)
+
+1. `test_resume_does_not_duplicate_conflicts` — Resume no duplica conflictos
+2. `test_resume_all_three_approvals_no_duplication` — 3 aprobaciones secuenciales sin duplicación
+3. `test_iteration_limit_enforced_via_arbitrate_conflict` — Límite vía `arbitrate_conflict()` (unitario)
+4. `test_pipeline_enforces_iteration_limit` — Límite vía `run_part3_pipeline()` (integración)
+5. `test_unified_checkpoint_is_ticket_scoped` — Checkpoint unificado, no namespaced por dept
+6. `test_no_premature_termination` — No termina antes de las 3 aprobaciones
+
+### Verificación con PDFs reales (3 archivos de `rfp-requests/healthcore/`)
+
+| Request | Resultado | Detalle |
+|---------|-----------|---------|
+| `healthcore-request-1.pdf` (Meridian Manufacturing, US, BAA required) | 13/13 ✅ | 3/3 Part 1 + 2/2 Part 2 + 8/8 Part 3 |
+| `healthcore-request-2.pdf` (Thames Valley University, UK, DPA required) | 13/13 ✅ | 3/3 Part 1 + 2/2 Part 2 + 8/8 Part 3 |
+| `healthcore-request-3.pdf` (MedFlow EHR vendor pitch — no es RFP) | 12/13 ✅ | 2/3 Part 1 (rechazado por clasificador correctamente) + 2/2 Part 2 + 8/8 Part 3 |
+
+**Integraciones corregidas durante la prueba real**:
+- `convert_pdf_to_markdown()` retorna **path de archivo**, no contenido de texto → hay que `open().read()`
+- `synthesize()` firma: `(departments, metadata, ticket_id) -> (str, HandoffPayload)` — no `(metadata, worker_results)`
+- `Part2DepartmentOutput.evaluation` es objeto `EvaluationResult` Pydantic → necesita `.model_dump()` para handoff dict
+- Part 2 pipeline funciona mejor con `engine=None` (maneja su propia DB internamente)
+- `Part3PipelineState.rfp_metadata` espera `Dict[str, Any]`, no objeto `RfpMetadata`
+- Part 3 handoff accede `dept.get("finalized_draft", "")` (no `draft_content`)
+
+---
+
+## Estado de Tests (Actualizado)
+
+### Part 3
+```
+agentic_workflows_part3/test_part3.py → 13 originales + 6 regression = 19/19 PASS ✅
+tests/pipelines/test_rfp_part3_integration.py → 19/19 PASS ✅
+Total Part 3: 38 tests PASS ✅
+```
+
+### Full RFP Pipeline
+```
+tests/pipelines/test_rfp_classifier.py → PASS
+tests/pipelines/test_rfp_workers.py → PASS
+tests/pipelines/test_rfp_generators.py → 8 PASS ✅
+tests/pipelines/test_rfp_evaluators.py → 19 PASS ✅
+tests/pipelines/test_rfp_part2.py → 27 PASS ✅
+```
+
+### E2E
+```
+scripts/test_full_parts_123_e2e.py → 21 tests, 21/21 PASS ✅ (with LLM real)
+```
 
 ---
 
@@ -83,7 +157,7 @@ parcialmente_aprobado → needs_revision → produciendo → terminado
 
 **Módulos de Parte 3:**
 - `agentic_workflows_part3/models_part3.py` — Pydantic models (~260 lines) con 7 estados lifecycle + traceability ✅
-- `agentic_workflows_part3/checkpointer.py` — SQLite checkpointer durable con namespacing `rfp-{ticket}:{dept}` (~189 lines) ✅
+- `agentic_workflows_part3/checkpointer.py` — SQLite checkpointer durable, ticket-scoped (`data/checkpoints/{ticket_id}.db`) (~189 lines) ✅
 - `agentic_workflows_part3/graph_nodes.py` — 5 nodos LangGraph: detect_conflicts, arbitrage, request_approvals, check_approvals_complete (routing), synthesize_document (~390 lines) ✅
 - `agentic_workflows_part3/graph.py` — Pipeline compilado + resume entrypoint + handle_approval_response (~260 lines) ✅
 - `agentic_workflows_part3/approval.py` — Payload validation (~70 lines) ✅
@@ -104,21 +178,26 @@ parcialmente_aprobado → needs_revision → produciendo → terminado
 - **Suite completa: estado actual — E2E 21/21 PASS con LLM real**
 
 ### Evidence Checklist (Alineación con Referencia) — ✅ Todo Completado
-- ✅ Scoped interrupt per department + durable checkpointer (SQLite, namespaced `rfp-{ticket_id}:{department_id}`)
+- ✅ Scoped interrupt per department + durable checkpointer (SQLite, ticket-scoped)
 - ✅ Resume entrypoint con validated human decisions (`field_validator` en `ApproveRequest`)
+- ✅ **Resume-safety**: `executed_nodes` evita duplicación de conflictos/arbitrage en resume
+- ✅ **Iteration limit**: `MAX_APPROVAL_ITERATIONS=3` enforceado via `arbitrate_conflict()` y `run_part3_pipeline()`
+- ✅ **Checkpoint unificado**: ticket-scoped, sin split ticket/department namespacing
+- ✅ **No premature termination**: síntesis solo tras todas las aprobaciones
 - ✅ Test/trace: approve B while A still interrupted
-- ✅ `thread_id` namespaced by ticket (and dept)
-- ✅ Arbitration on BRIEFING triggers + fixed arbiter + iteration limit (`MAX_APPROVAL_ITERATIONS=3`)
+- ✅ `thread_id` namespaced by ticket
+- ✅ Arbitration on BRIEFING triggers + fixed arbiter + iteration limit
 - ✅ Per-node trace with agent/input/output/timestamp/duration
 - ✅ Final document only after all approvals
 - ✅ Ticket `done` + accessible artifact (`final_document_path`)
 - ✅ Reproducible E2E/fixture with simulated approvals (`e2e_script.py`)
-- ✅ Tests: interrupt/resume, iteration limit, arbitration, parallel-under-interrupt, BRIEFING trigger + trace, restart mid-interrupt, concurrent tickets
+- ✅ Tests: interrupt/resume, iteration limit, arbitration, parallel-under-interrupt, BRIEFING trigger + trace, restart mid-interrupt, concurrent tickets, **6 nuevos regression tests**
 - ✅ Approvers del CONTEXT (Tom Callahan/revenue, Dr. Marcus Reid/clinical, Claire Whitfield/compliance)
 - ✅ BRIEFING §7 arbitration triggers (PHI, BAA/DPA, Capacity) con fixed arbiters
-- ✅ **3 bugs de producción corregidos**: migración PG, checkpoint scoped, markitdown[pdf]
-- ✅ **21/21 E2E tests pasando** con LLM real (DeepSeek v4 Flash via 4Geeks AI)
-- ✅ **markitdown[pdf] instalado**: conversión PDF mejorada
+- ✅ **7 bugs de producción corregidos total** (3 originales + 4 nuevos)
+- ✅ **38 tests Part 3** (19 unit + 19 integration) + **21/21 E2E tests** pasando con LLM real
+- ✅ **3 PDFs reales procesados** exitosamente a través del pipeline completo
+- ✅ **Documentación actualizada**: `agentic-workflows.md` con nuevas secciones
 
 ---
 

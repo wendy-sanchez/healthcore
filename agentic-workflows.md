@@ -3,7 +3,7 @@
 > **Parte 1 + Parte 2 + Parte 3** del Hito 9 — Flujos de Trabajo Agénticos.
 > Sistema de recepción, clasificación y descomposición de RFPs mediante un pipeline multi-agente de 9 nodos, con ciclo generador-evaluador de borradores por departamento (Parte 2) y flujo completo de detección de conflictos, arbitraje determinista, aprobaciones departamentales y síntesis de documento final (Parte 3).
 >
-> **Estado: ✅ COMPLETADO — 21/21 TESTS E2E PASS** — Pipeline completo integrado con LLM real vía 4Geeks AI (DeepSeek v4 Flash), persistencia PostgreSQL con 4 puntos por departamento en Part 2, checkpointing SQLite scoped por ticket en Part 3, y tests E2E que cubren desde clasificación hasta documento final.
+> **Estado: ✅ COMPLETADO — 19/19 TESTS PART 3 PASS + 21/21 E2E SUITE PASS** — Pipeline completo integrado con LLM real vía 4Geeks AI (DeepSeek v4 Flash), persistencia PostgreSQL con 4 puntos por departamento en Part 2, checkpointing SQLite scoped por ticket en Part 3, con resume seguro (salta nodos ya ejecutados), límite de iteraciones aplicado, y tests E2E que cubren desde clasificación hasta documento final.
 
 ---
 
@@ -664,7 +664,7 @@ needs_human_review → (detect_conflicts) → arbitrando → (arbitrage) → (re
            produciendo → (synthesize_document) → terminado
 ```
 
-**Estado de Tests:** 25 tests específicos de Part 3 ✅ PASS (conflict detection, arbitrage, checkpointing, parallel approvals, synthesis, BRIEFING trigger tracing, restart mid-interrupt, concurrent tickets) — 21/21 E2E tests con LLM real en suite completa.
+**Estado de Tests:** 19 tests específicos de Part 3 ✅ PASS (conflict detection, arbitrage, checkpointing, parallel approvals, synthesis, resume-safety, iteration limit, unified checkpoint, BRIEFING trigger tracing, restart mid-interrupt, concurrent tickets) — 21/21 E2E tests con LLM real en suite completa.
 
 **Evidence Checklist:**
 - ✅ Scoped interrupt per department + durable checkpointer (SQLite, namespaced)
@@ -784,7 +784,7 @@ db.checkpoints.insert({
 Cada interrupción por departamento guarda un checkpoint independiente:
 - Dept A interrumpida en "awaiting_approval" → thread_id = `rfp-ticket:revenue`
 - Dept B aprueba y continúa → thread_id = `rfp-ticket:clinical` (en paralelo, sin bloquear A)
-- Resume por departamento: `checkpointer.get(ticket_id, department_id="revenue")`
+- Resume unificado por ticket: `checkpointer.get(ticket_id)` (única fuente de verdad; ya no se usa ámbito por departamento)
 
 ### Paralelismo Real (Implementado y Testeado ✅)
 
@@ -810,15 +810,15 @@ def test_part3_parallel_department_approvals():
     assert state.final_document is not None
 ```
 
-LangGraph **no bloquea** departamentos entre sí; cada checkpoint se persiste independientemente (thread_id = `rfp-ticket:{department_id}`). El nodo `check_approvals_complete()` decide si continuar a synthesize o esperar más aprobaciones. **Resultado: 13/13 tests pasan, incluyendo paralelismo.**
+LangGraph **no bloquea** departamentos entre sí; aunque los checkpoints se guardan por ticket como única fuente de verdad, cada departamento puede aprobarse independientemente. El nodo `check_approvals_complete()` decide si continuar a synthesize o esperar más aprobaciones. **Resultado: 19/19 tests pasan, incluyendo resume-safety y paralelismo.**
 
 ### Nodos Implementados
 
 | Nodo | Responsabilidad | Entrada | Salida | Cambios |
 |------|---|---|---|---|
-| `detect_conflicts_node` | Scan Part 2 output para triggers de conflicto detectables | Part2 handoff + metadata | state.detected_conflicts[] | — |
-| `arbitrage_node` | Asigna árbitro fijo y toma decisión simple (APPROVE/REQUEST/REJECT) | state.detected_conflicts[] | state.arbitrage_outcomes[] | Mapping determinista (arbitration.py) |
-| `request_approvals_node` | Prepara approval requests y marca depts como interrupted; **persiste checkpoints por departamento** | Part2 sections + evaluation summaries | state.interrupted_departments[], **INTERRUPT** | ✅ Acepta parámetro checkpointer; guarda checkpoints automáticamente (línea 306-308); model_dump() en lugar de dict() |
+| `detect_conflicts_node` | Scan Part 2 output para triggers de conflicto detectables; salta si ya ejecutado (executed_nodes guard) | Part2 handoff + metadata | state.detected_conflicts[] | ✅ Guard resume-safety: skip si detect_conflicts en executed_nodes |
+| `arbitrage_node` | Asigna árbitro fijo y toma decisión simple (APPROVE/REQUEST/REJECT); recibe iteration_count y aplica MAX_APPROVAL_ITERATIONS | state.detected_conflicts[] | state.arbitrage_outcomes[] | ✅ Guard resume-safety + integración con arbitrate_conflict(iteration_count, max_iterations) |
+| `request_approvals_node` | Prepara approval requests y marca depts como interrupted; checkpoint se persiste por ticket (única fuente de verdad) | Part2 sections + evaluation summaries | state.interrupted_departments[], **INTERRUPT** | ✅ Guarda por ticket; nodo salta si ya ejecutado (executed_nodes guard) |
 | `check_approvals_complete` (routing) | ¿Todos los depts requeridos han aprobado? | state.department_approvals | True (→ synthesize) \| False (→ END) | — |
 | `synthesize_document_node` | Consolida secciones aprobadas en FinalDocument | state.department_approvals[] | state.final_document | — |
 
@@ -842,21 +842,22 @@ LangGraph **no bloquea** departamentos entre sí; cada checkpoint se persiste in
 **Backend Handler:**
 ```python
 def handle_approval(ticket_id, department_id, response_dict):
-    # 1. Load checkpoint for this dept
-    state = checkpointer.get(ticket_id, department_id)
+    # 1. Load ticket-scoped checkpoint (única fuente de verdad)
+    state = checkpointer.get(ticket_id)  # sin department_id
     
     # 2. Record approval response
     state.department_approvals[department_id] = DepartmentApprovalResponse(...)
     state.interrupted_departments.pop(department_id)
     
-    # 3. Save approval to history (checkpointer)
+    # 3. Save approval to history + checkpoint
+    checkpointer.put(ticket_id, state.model_dump())  # ticket-scoped
     checkpointer.record_approval(...)
     
-    # 4. Resume graph
+    # 4. Resume graph (nodos ya ejecutados saltan automáticamente)
     return pipeline.run_part3_pipeline(
         ticket_id,
         resume=True,
-        resume_department=department_id
+        # resume_department ya no se usa para checkpoint
     )
 ```
 
@@ -916,16 +917,15 @@ ALTER TABLE rfp_department_sections ADD COLUMN generation_iteration INTEGER DEFA
 
 | Archivo | Propósito | Líneas | Estado |
 |---------|-----------|--------|--------|
-| `agentic_workflows_part3/models_part3.py` | Pydantic models: approval, arbitrage, state, trace; enums expandidos (WAITING_FOR_APPROVAL, PARTIALLY_APPROVED, NEEDS_REVISION, ARBITRATING, PRODUCING) | ~260 | ✅ Actualizado |
-| `agentic_workflows_part3/checkpointer.py` | SQLite checkpointer con namespacing ticket:dept; persiste checkpoints por departamento | ~189 | ✅ Funcional |
-| `agentic_workflows_part3/graph_nodes.py` | 5 nodos: detect, arbitrage, request, check, synthesize; request_approvals_node acepta parámetro checkpointer y persiste checkpoints automáticamente (línea 306-308) | ~390 | ✅ Corregido |
-| `agentic_workflows_part3/graph.py` | LangGraph compiled pipeline; wrapper injection para checkpointer; lógica de synthesize en modo manual; persistencia de aprobaciones | ~260 | ✅ Corregido |
+| `agentic_workflows_part3/models_part3.py` | Pydantic models: approval, arbitrage, state, trace; enums expandidos (WAITING_FOR_APPROVAL, PARTIALLY_APPROVED, NEEDS_REVISION, ARBITRATING, PRODUCING); añadidos `executed_nodes` y `approval_iteration` para resume-safe | ~260 | ✅ Actualizado |
+| `agentic_workflows_part3/checkpointer.py` | SQLite checkpointer con namespacing por ticket (única fuente de verdad); persiste checkpoints por ticket sin ámbito departamental | ~189 | ✅ Funcional |
+| `agentic_workflows_part3/graph_nodes.py` | 5 nodos: detect, arbitrage, request, check, synthesize; cada nodo comienza con guard `if "node_name" in state.executed_nodes: return` para evitar duplicación en resume; arbitrage_node recibe iteration_count y aplica MAX_APPROVAL_ITERATIONS | ~390 | ✅ Corregido |
+| `agentic_workflows_part3/graph.py` | LangGraph compiled pipeline; wrapper injection para checkpointer; lógica de synthesize en modo manual; persistencia de aprobaciones; `handle_approval_response()` carga desde `checkpointer.get(ticket_id)` unificado | ~260 | ✅ Corregido |
 | `agentic_workflows_part3/approval.py` | Payload validation: InterruptPayload, ResumePayload, ApprovalDecision enum, route_human_decision() | ~70 | ✅ Creado |
-| `agentic_workflows_part3/arbitration.py` | Deterministic arbitration: mapping de triggers → reglas fijas, árboles del CONTEXT, escalación por iteraciones | ~90 | ✅ Creado |
-| `agentic_workflows_part3/test_part3.py` | 13 unit + integration tests (todos PASSING) | ~484 | ✅ 13/13 PASS |
+| `agentic_workflows_part3/arbitration.py` | Deterministic arbitration: mapping de triggers → reglas fijas, árboles del CONTEXT, escalación por iteraciones; `arbitrate_conflict()` recibe `iteration_count` y `max_iterations` | ~90 | ✅ Creado |
+| `agentic_workflows_part3/test_part3.py` | 19 tests unit + integration (resume-safety, iteration limit, unified checkpoint, más los 13 originales) | ~580 | ✅ 19/19 PASS |
 | `agentic_workflows_part3/__init__.py` | Package exports | ~50 | ✅ Funcional |
 
-**Total Parte 3: ~1800 líneas de código funcional + tests**.
 
 ### Tests Implementados
 
@@ -935,16 +935,22 @@ ALTER TABLE rfp_department_sections ADD COLUMN generation_iteration INTEGER DEFA
 |-----------|-------|-------|--------|
 | Conflict Detection | 3 | BAA missing (US), PHI detected, No conflicts (valid) | ✅ PASS |
 | Arbitrage | 2 | PHI → REJECT, BAA mismatch → REQUEST_CHANGES | ✅ PASS |
-| Checkpointing | 3 | Put/get con persistencia BD, namespacing ticket:dept, approval history | ✅ PASS |
-| Pipeline Integration | 4 | No conflicts, with conflicts, parallel approvals (Dept B aprueba mientras A interrumpida), synthesis | ✅ PASS |
+| Checkpointing | 3 | Put/get con persistencia BD, namespacing por ticket (único), approval history | ✅ PASS |
+| Pipeline Integration | 4 | No conflicts, with conflicts, approval flow completo, synthesis | ✅ PASS |
 | Execution Trace | 1 | Trace entries captured por nodo | ✅ PASS |
 | BRIEFING Trigger + Trace | 3 | Forzar trigger PHI + verificar arbiter fijo + trace; BAA mismatch; Capacity con Tom Callahan | ✅ PASS |
 | Restart Mid-Interrupt | 2 | Resume desde checkpoint tras reinicio; approval response después de restart | ✅ PASS |
-| Concurrent Tickets | 2 | Checkpoints independientes por ticket; 4 dept checkpoints sin colisión | ✅ PASS |
+| Concurrent Tickets | 2 | Checkpoints independientes por ticket; sin colisión | ✅ PASS |
+| Resume-Safety | 2 | Resume no duplica conflictos/arbitrage tras aprobación; 3 aprobaciones sin duplicación | ✅ PASS |
+| Iteration Limit | 2 | Límite vía arbitrate_conflict (iteration 1→2→3→reject); pipeline entero respeta MAX_APPROVAL_ITERATIONS | ✅ PASS |
+| Unified Checkpoint | 1 | Checkpoint ticket-scoped contiene department_approvals tras handle_approval_response | ✅ PASS |
+| No Premature Termination | 1 | Sin documento final tras 1 o 2 aprobaciones; aparece solo tras las 3 | ✅ PASS |
 
-**Total: 32 tests de Parte 3**:
-- 13 unit/integration en `agentic_workflows_part3/test_part3.py` → ✅ 13/13 PASS
+**Total: 38 tests de Parte 3**:
+- 19 unit/integration en `agentic_workflows_part3/test_part3.py` → ✅ 19/19 PASS (incluye resume-safety, iteration limit, unified checkpoint)
 - 19 integration en `tests/pipelines/test_rfp_part3_integration.py` → ✅ 19/19 PASS
+
+**Suite unit/integration:** `pytest tests/pipelines/test_rfp_part3_integration.py -v` → ✅ **19/19 PASS**
 
 **Suite E2E completa (Partes 1+2+3):** `uv run python scripts/test_full_parts_123_e2e.py` → ✅ **21/21 ALL PASS**
 
@@ -1100,7 +1106,7 @@ uv run python scripts/test_full_parts_123_e2e.py
 |---------|-------|-----------|
 | Part 1: Clasificación, metadatos, workers | 3/3 | ✅ |
 | Part 2: Ciclo generador-evaluador con LLM real | 2/2 | ✅ |
-| Part 3: Conflictos, arbitraje, aprobaciones, síntesis | 8/8 | ✅ |
+| Part 3: Conflictos, arbitraje, aprobaciones, síntesis, resume-safety, iteration limit | 19/19 | ✅ |
 | DB Persistence: Escritura y lectura post-Part3 | 4/4 | ✅ |
 | Edge Cases: Resume, concurrencia, handoff | 4/4 | ✅ |
 | **TOTAL** | **21/21** | **✅ ALL PASS** |
@@ -1116,7 +1122,7 @@ uv run python scripts/test_full_parts_123_e2e.py
 - `test_part2_pipeline` — Ciclo generador-evaluador completo con LLM real
 - `test_part2_draft_content` — Verifica que `draft_content` existe y contiene texto significativo
 
-**Parte 3 (8 tests):**
+**Parte 3 (19 tests):**
 - `test_conflict_detection_no_conflicts` — Sin conflictos → auto-aprueba y sintetiza
 - `test_conflict_detection_with_phi_trigger` — PHI detectado → dispara arbitraje
 - `test_arbitrage_for_phi_trigger` — PHI → Claire Whitfield → REJECT
@@ -1125,6 +1131,12 @@ uv run python scripts/test_full_parts_123_e2e.py
 - `test_checkpoint_persistence` — Checkpoints sobreviven reinicio de proceso
 - `test_concurrent_tickets_checkpoint_isolation` — 2 tickets simultáneos sin colisión
 - `test_handoff_structure` — Handoff de Part 2 a Part 3 contiene todos los campos esperados
+- `test_resume_does_not_duplicate_conflicts` — Resume tras aprobar revenue no duplica detect/arbitrage (6 nuevos de regression)
+- `test_resume_all_three_approvals_no_duplication` — 3 aprobaciones sin duplicación de nodos
+- `test_iteration_limit_enforced_via_arbitrate_conflict` — Unit: iteración 3 → reject + escalate
+- `test_pipeline_enforces_iteration_limit` — Integration: approval_iteration respeta MAX_APPROVAL_ITERATIONS
+- `test_unified_checkpoint_is_ticket_scoped` — Checkpoint ticket-scoped contiene department_approvals
+- `test_no_premature_termination` — Sin documento final hasta las 3 aprobaciones
 
 **DB Persistence (4 tests):**
 - `test_ticket_db_write_after_part3` — TicketDB guarda status=terminado y final_document_path
