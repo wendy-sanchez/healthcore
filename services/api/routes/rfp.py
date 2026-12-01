@@ -11,6 +11,10 @@ Endpoints existentes:
 Endpoints SSE (tiempo real):
   GET  /api/rfp/events              — Stream SSE: notificaciones en vivo (JWT required)
   POST /api/rfp/kpi-alert           — Publica alerta de umbral KPI via SSE (JWT required)
+
+Nota: El evento rfp_ticket_created se publica desde data/pipelines/rfp_intake/graph.py
+después de clasificar el documento como RFP válida (no desde POST /upload), para
+evitar notificar al dashboard con campos vacíos o tickets no-RFP.
 """
 
 from __future__ import annotations
@@ -154,23 +158,10 @@ async def upload_rfp(
         logger.warning("No se pudo encolar tarea Celery: %s. El ticket queda pendiente.", e)
         # No bloqueamos — el ticket existe y se puede reprocesar manualmente
 
-    # Publicar evento SSE para notificar en tiempo real al dashboard
-    try:
-        sse_manager = get_sse_manager()
-        await sse_manager.publish(
-            event="rfp_ticket_created",
-            data={
-                "ticket_id": ticket_id,
-                "rfp_id": f"rfp_{ticket_id.split('-')[0][:6]}",
-                "client_name": None,
-                "client_country": None,
-                "program_type": None,
-                "status": "analizando",
-                "created_at": datetime.utcnow().isoformat(),
-            },
-        )
-    except Exception as e:
-        logger.warning("No se pudo publicar evento SSE para ticket %s: %s", ticket_id, e)
+    # NOTA: El evento SSE se publica desde el pipeline graph.py después de
+    # clasificar el documento como RFP válida, no aquí. Esto evita notificar
+    # al dashboard con campos vacíos o tickets que luego resultan no ser RFP.
+    # Ver: data/pipelines/rfp_intake/graph.py (bloque post-clasificación)
 
     return UploadResponse(ticket_id=ticket_id)
 

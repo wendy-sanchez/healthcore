@@ -1,15 +1,23 @@
 # Active Context
 
-## Contexto de Sesión — Diciembre 2026 (Part 3 Bug-fix batch)
+## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
 
-**Último objetivo completado**: Corrección de 4 bugs en Part 3 (Resume-safety, iteration limit, unified checkpoint, no premature termination). Verificación con PDFs reales. Actualización de documentación y memory-bank.
+**Último objetivo completado**: Implementación del sistema SSE (Server-Sent Events) para notificaciones en tiempo real de tickets RFP, incluyendo proxy Next.js, publicación desde el pipeline post-clasificación, y cliente frontend con reconexión.
 
-**Branch activo**: `agentic-workflows`
+**Branch activo**: `feature/sse-notifications`
 
 ---
-## Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27)
+## Notificaciones SSE en Tiempo Real — RFP Dashboard
 
-**Estado: ✅ IMPLEMENTADO — 16/16 tests SSE + 35/35 tests RFP = 51 tests PASS (todos pasan)**
+**Estado: ✅ IMPLEMENTADO — 16/16 tests SSE + 35/35 tests RFP + 38 Part 3 = 125 tests PASS (todos pasan)**
+
+### Implementación SSE
+
+| Componente | Descripción |
+|------------|-------------|
+| `uis/backoffice/app/api/rfp/events/route.ts` | Route handler Next.js que proxy `/api/rfp/events` → backend `/rfp/events` con Auth + Last-Event-ID |
+| `data/pipelines/rfp_intake/graph.py` | SSE publish (`await sse_manager.publish`) tras clasificar RFP válida con metadatos reales |
+| `services/api/routes/rfp.py` | SSE publish en graph.py post-clasificación (no desde upload) |
 
 ### Componentes Implementados
 
@@ -19,7 +27,7 @@
 | **Paquete SSE** | `services/api/sse/__init__.py` | Init del paquete |
 | **Endpoint SSE** | `GET /rfp/events` en `services/api/routes/rfp.py` | `StreamingResponse(text/event-stream)`, JWT requerido, soporta `Last-Event-ID` para replay |
 | **KPI Alert** | `POST /rfp/kpi-alert` en `services/api/routes/rfp.py` | Publica evento `kpi_threshold_alert` cuando KPI cruza umbral (no-show >25%, denial_rate >10%) |
-| **Publicación upload** | `POST /rfp/upload` modificado | Publica `rfp_ticket_created` después de encolar en Celery |
+| **Publicación pipeline** | `data/pipelines/rfp_intake/graph.py` | Publica `rfp_ticket_created` tras clasificar RFP válida, con metadatos reales |
 | **SSE Client** | `uis/backoffice/lib/sseClient.ts` | `fetch()` + `ReadableStream`, backoff exponencial (1s→...→30s), `Last-Event-ID`, dedup via `Set<eventId>`, callbacks `onEvent`/`onReconnected`/`onStatusChange` |
 | **Dashboard** | `uis/backoffice/app/rfp/page.tsx` | Conexión SSE reemplaza polling, banners de notificación (máx 5, auto-dismiss 10s), indicador verde/rojo de estado SSE |
 | **Tests** | `tests/pipelines/test_sse_events.py` | 16 tests: SSEManager (7), wire format (3), endpoint (4), singleton (2) |

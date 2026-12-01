@@ -80,23 +80,28 @@ El flujo es:
                             ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │                     Backend (FastAPI + Celery)                   │
-│  ┌──────────┐    ┌────────────────────────────────┐              │
-│  │ POST     │───▶│  SSE Manager (sse/manager.py) │               │
-│  │ /upload  │    │  ┌─────────────────────────┐   │              │
-│  │          │    │  │ broadcast(): Publica    │   │              │
-│  │          │    │  │ evento a todas las colas│   │              │
-│  │          │    │  │ Buffer circular (50 ev.)│   │              │
-│  │          │    │  │ Replay por Last-Event-ID│   │              │
-│  │          │    │  └─────────────────────────┘   │              │
-│  │          │    └────────────────────────────────┘              │
-│  │  publish │                                                    │
-│  │  evento  │    ┌───────────────────────────────┐               │
-│  │  sse     │    │ GET /rfp/events               │               │
-│  ▼          │    │ StreamingResponse(async_gen())│               │
-│  ┌──────────┐    │ JWT required                  │               │
-│  │ Celery   │    │ Keep-alive cada 30s           │               │
-│  │ pipeline │    └───────────────────────────────┘               │
-│  └──────────┘                                                    │
+│  ┌──────────┐                                                    │
+│  │ POST     │  Crea ticket, encola pipeline (NO SSE aquí)        │
+│  │ /upload  │                                                    │
+│  └────┬─────┘                                                    │
+│       │ encola Celery                                            │
+│       ▼                                                          │
+│  ┌──────────────┐    ┌────────────────────────────────┐          │
+│  │ Celery       │───▶│  SSE Manager (sse/manager.py) │          │
+│  │ pipeline     │    │  ┌─────────────────────────┐   │          │
+│  │ (graph.py)   │    │  │ broadcast(): Publica    │   │          │
+│  │              │    │  │ evento a todas las colas│   │          │
+│  │ Clasifica →  │    │  │ Buffer circular (50 ev.)│   │          │
+│  │ Si es RFP →  │    │  │ Replay por Last-Event-ID│   │          │
+│  │ publish SSE  │    │  └─────────────────────────┘   │          │
+│  └──────────────┘    └────────────────────────────────┘          │
+│                       publish evento sse                         │
+│  ┌───────────────────────────────┐                               │
+│  │ GET /rfp/events               │                               │
+│  │ StreamingResponse(async_gen())│                               │
+│  │ JWT required                  │                               │
+│  │ Keep-alive cada 30s           │                               │
+│  └───────────────────────────────┘                               │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -125,8 +130,8 @@ El flujo es:
 
 #### 3.3 Backend — Publicación de Eventos
 
-- **`POST /rfp/upload`**: después de crear el ticket en DB, llama a `sse_manager.publish("rfp_ticket_created", payload)`.
-- **`POST /rfp/kpi-alert`** (nuevo): endpoint que acepta alertas de umbral de KPI y las publica como `kpi_threshold_alert`. Diseñado para ser llamado por el pipeline de reporting cuando detecta condiciones críticas (no-show rate > 25%, denial rate > 10%).
+- **`data/pipelines/rfp_intake/graph.py`**: después de clasificar el documento como RFP válida (is_rfp=True), llama a `sse_manager.publish("rfp_ticket_created", payload)` con los metadatos reales del cliente. Si el documento no es RFP, no se publica ningún evento — esto evita notificar al dashboard con campos vacíos o tickets descartados.
+- **`POST /rfp/kpi-alert`**: endpoint que acepta alertas de umbral de KPI y las publica como `kpi_threshold_alert`. Diseñado para ser llamado por el pipeline de reporting cuando detecta condiciones críticas (no-show rate > 25%, denial rate > 10%).
 
 #### 3.4 Frontend — Cliente SSE (`uis/backoffice/lib/sseClient.ts`)
 
@@ -138,7 +143,15 @@ El flujo es:
 - Ejecuta callback `onReconnected` para que el dashboard dispare el refetch de reconciliación.
 - Notifica errores de conexión al dashboard via `onStatusChange`.
 
-#### 3.5 Frontend — Dashboard RFP (`uis/backoffice/app/rfp/page.tsx`)
+#### 3.5 Frontend — Proxy Next.js para SSE (`uis/backoffice/app/api/rfp/events/route.ts`)
+
+El frontend se conecta a `/api/rfp/events` pero el backend expone `GET /rfp/events`. Se implementó un route handler de Next.js que actúa como proxy:
+  - Reenvía `Authorization: Bearer` para autenticación JWT.
+  - Reenvía `Last-Event-ID` para replay de eventos perdidos.
+  - Transmite el `ReadableStream` del backend byte a byte sin buffering.
+  - Maneja errores 401/502 con respuesta JSON adecuada.
+
+#### 3.6 Frontend — Dashboard RFP (`uis/backoffice/app/rfp/page.tsx`)
 
 - Conecta al SSE stream al cargar la página.
 - Muestra un **banner de notificación** en vivo cuando llega un `rfp_ticket_created`:
@@ -216,9 +229,11 @@ data: {"location_id":"clinic-001","location_name":"Central — Austin Main Clini
 |---------|--------|-------------|
 | `services/api/sse/__init__.py` | ✅ Creado | Init del paquete |
 | `services/api/sse/manager.py` | ✅ Creado | SSEManager: colas, broadcast, buffer circular, keep-alive |
-| `services/api/routes/rfp.py` | ✅ Modificado | Añadido `GET /rfp/events`, `POST /rfp/kpi-alert` + publicación SSE en `POST /upload` |
+| `services/api/routes/rfp.py` | ✅ Modificado | Añadido `GET /rfp/events` y `POST /rfp/kpi-alert`. SSE publish en graph.py post-clasificación |
+| `data/pipelines/rfp_intake/graph.py` | ✅ Modificado | Publicación SSE (`await sse_manager.publish`) tras clasificar como RFP válida, con metadatos reales |
 | `uis/backoffice/lib/sseClient.ts` | ✅ Creado | Cliente SSE con fetch + ReadableStream + backoff |
 | `uis/backoffice/app/rfp/page.tsx` | ✅ Modificado | Banner de notificación en vivo + integración SSE |
+| `uis/backoffice/app/api/rfp/events/route.ts` | ✅ **Creado** | Route handler Next.js para proxy SSE (`/api/rfp/events` → `/rfp/events`). |
 | `tests/pipelines/test_sse_events.py` | ✅ Creado | Tests de headers, framing, auth, reconexión |
 
 ---

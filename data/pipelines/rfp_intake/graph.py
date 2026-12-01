@@ -226,6 +226,26 @@ async def run_rfp_pipeline(ticket_id: str, pdf_path: str | None = None) -> dict[
         logger.info("Documento clasificado como RFP. Metadatos: cliente=%s, país=%s, programa=%s",
                      metadata.client_name, metadata.client_country, metadata.program_type)
 
+
+        # Publicar evento SSE para notificar al dashboard (solo RFPs válidas)
+        try:
+            sse_manager = get_sse_manager()
+            await sse_manager.publish(
+                event="rfp_ticket_created",
+                data={
+                    "ticket_id": ticket_id,
+                    "rfp_id": f"rfp_{ticket_id.split(chr(45))[0][:6]}",
+                    "client_name": metadata.client_name,
+                    "client_country": metadata.client_country,
+                    "program_type": metadata.program_type,
+                    "status": "analizando",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except Exception as e:
+            logger.warning("No se pudo publicar evento SSE para ticket %s: %s",
+                         ticket_id, e)
+
         # ── Nodo 5: Orchestrate ────────────────────────────────────
         logger.info("[Nodo 4/6] Orquestando descomposición por departamento...")
         departments = orchestrate(markdown_content, metadata)
