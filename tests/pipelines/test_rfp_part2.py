@@ -134,8 +134,8 @@ class TestTicketStatusEnum:
         values = [s.value for s in TicketStatus]
         assert len(values) == len(set(values)), f"Valores duplicados: {values}"
 
-    def test_estados_incluyen_parte2(self):
-        """El enum debe incluir los estados del flujo de Parte 2."""
+    def test_estados_incluyen_partes_1_2_3(self):
+        """El enum debe incluir los estados del flujo completo Partes 1, 2 y 3."""
         expected_states = {
             "analizando",
             "descartado",
@@ -144,6 +144,11 @@ class TestTicketStatusEnum:
             "en_evaluación",
             "needs_human_review",
             "error",
+            "esperando_aprobacion",
+            "parcialmente_aprobado",
+            "arbitrando",
+            "produciendo",
+            "terminado",
         }
         actual_states = {s.value for s in TicketStatus}
         assert actual_states == expected_states, (

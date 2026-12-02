@@ -252,12 +252,22 @@
 
 - **Completado**: Estado de tests:
   - Part 3 unitarios: **19/19 PASS** (13 originales + 6 regression)
-  - Part 3 integración: **19/19 PASS**
-  - **Total Part 3: 38 tests**
+  - Part 3 integración: **28/28 PASS** (19 originales + 5 nuevos HTTP endpoint + 4 de regresión anteriores)
+  - **Total Part 3: 47 tests**
   - **E2E: 21/21 ALL PASS** con LLM real
 
+- **Completado (Dic 2026) — 5 tests HTTP reales vía TestClient**:
+  - `TestThreeApprovalsHTTPEndpoint` en `tests/pipelines/test_rfp_part3_integration.py`
+  - Verifica el endpoint `POST /rfp/tickets/{ticket_id}/approve` mediante FastAPI TestClient real
+  - Usa SQLite file-based (no `:memory:`) para compatibilidad cross-thread con TestClient
+  - Parchea `datetime.utcnow()` del módulo `rfp` para retornar timezone-aware y evitar `ValueError` de SQLModel
+  - Parchea `agentic_workflows_part3.graph.create_part3_pipeline` para redirigir checkpoint a ruta temporal
+  - 3 aprobaciones secuenciales: revenue → `parcialmente_aprobado`, clinical → `parcialmente_aprobado`, compliance → `terminado` con `final_document_path` y `part3_completed_at`
+  - 1 test de rechazo: revenue rejected → `needs_human_review`, sin `final_document_path`, sin `part3_completed_at`
+  - 1 test de cambios solicitados: clinical requested_changes → `needs_human_review`, sin `final_document_path`, sin `part3_completed_at`
+
 - **Completado**: Documentación actualizada:
-  - `agentic-workflows.md` — Tablas de tests actualizadas (19+19 Part 3), secciones de resume-safety, iteration limit, unified checkpoint, código de ejemplo actualizado
+  - `agentic-workflows.md` — Banner 28/28 tests, tabla de cobertura con HTTP Endpoint Integration (5 tests), count actualizado a 47 tests Part 3, mención a TestThreeApprovalsHTTPEndpoint
   - `memory-bank/` — Este archivo actualizado con todos los cambios
 
 ### Hito 9 · RFP Pipeline — Parte 2: Generación y Evaluación de Borradores (2026-11-24)

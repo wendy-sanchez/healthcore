@@ -41,7 +41,14 @@ def get_sql_engine():
                 "DATABASE_URL no está configurada. "
                 "Define esta variable en el fichero .env"
             )
-        _engine = create_engine(DATABASE_URL, echo=False, pool_pre_ping=True)
+        url = DATABASE_URL
+        # Si psycopg (v3) no está instalado, usar psycopg2
+        if url.startswith("postgresql://"):
+            try:
+                import psycopg  # noqa: F401
+            except ImportError:
+                url = url.replace("postgresql://", "postgresql+psycopg2://")
+        _engine = create_engine(url, echo=False, pool_pre_ping=True)
     return _engine
 
 

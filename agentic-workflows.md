@@ -3,7 +3,7 @@
 > **Parte 1 + Parte 2 + Parte 3** del Hito 9 — Flujos de Trabajo Agénticos.
 > Sistema de recepción, clasificación y descomposición de RFPs mediante un pipeline multi-agente de 9 nodos, con ciclo generador-evaluador de borradores por departamento (Parte 2) y flujo completo de detección de conflictos, arbitraje determinista, aprobaciones departamentales y síntesis de documento final (Parte 3).
 >
-> **Estado: ✅ COMPLETADO — 19/19 TESTS PART 3 PASS + 21/21 E2E SUITE PASS** — Pipeline completo integrado con LLM real vía 4Geeks AI (DeepSeek v4 Flash), persistencia PostgreSQL con 4 puntos por departamento en Part 2, checkpointing SQLite scoped por ticket en Part 3, con resume seguro (salta nodos ya ejecutados), límite de iteraciones aplicado, y tests E2E que cubren desde clasificación hasta documento final.
+> **Estado: ✅ COMPLETADO — 28/28 TESTS PART 3 PASS + 21/21 E2E SUITE PASS** — Pipeline completo integrado con LLM real vía 4Geeks AI (DeepSeek v4 Flash), persistencia PostgreSQL con 4 puntos por departamento en Part 2, checkpointing SQLite scoped por ticket en Part 3, con resume seguro (salta nodos ya ejecutados), límite de iteraciones aplicado, tests E2E que cubren desde clasificación hasta documento final, y tests HTTP reales vía TestClient que verifican el endpoint `POST /rfp/tickets/{ticket_id}/approve` sin mock del pipeline.
 
 ---
 
@@ -632,7 +632,7 @@ El Nodo 8 ahora pasa `engine=engine` a `run_part2_pipeline()`. El bloque post-ho
 
 ---
 
-## Parte 3: Aprobación Humana, Arbitraje y Síntesis de Documento (✅ Implementada - 21/21 E2E con LLM real)
+## Parte 3: Aprobación Humana, Arbitraje y Síntesis de Documento (✅ Implementada - 28/28 Tests de Pipeline + 21/21 E2E con LLM real)
 
 ### Visión General
 
@@ -664,7 +664,7 @@ needs_human_review → (detect_conflicts) → arbitrando → (arbitrage) → (re
            produciendo → (synthesize_document) → terminado
 ```
 
-**Estado de Tests:** 19 tests específicos de Part 3 ✅ PASS (conflict detection, arbitrage, checkpointing, parallel approvals, synthesis, resume-safety, iteration limit, unified checkpoint, BRIEFING trigger tracing, restart mid-interrupt, concurrent tickets) — 21/21 E2E tests con LLM real en suite completa.
+**Estado de Tests:** 28 tests específicos de Part 3 ✅ PASS (conflict detection, arbitrage, checkpointing, parallel approvals, synthesis, resume-safety, iteration limit, unified checkpoint, BRIEFING trigger tracing, restart mid-interrupt, concurrent tickets, **5 HTTP integration tests via TestClient**) — 21/21 E2E tests con LLM real en suite completa.
 
 **Evidence Checklist:**
 - ✅ Scoped interrupt per department + durable checkpointer (SQLite, namespaced)
@@ -945,12 +945,13 @@ ALTER TABLE rfp_department_sections ADD COLUMN generation_iteration INTEGER DEFA
 | Iteration Limit | 2 | Límite vía arbitrate_conflict (iteration 1→2→3→reject); pipeline entero respeta MAX_APPROVAL_ITERATIONS | ✅ PASS |
 | Unified Checkpoint | 1 | Checkpoint ticket-scoped contiene department_approvals tras handle_approval_response | ✅ PASS |
 | No Premature Termination | 1 | Sin documento final tras 1 o 2 aprobaciones; aparece solo tras las 3 | ✅ PASS |
+| HTTP Endpoint Integration | 5 | Revenue → parcialmente_aprobado; Clinical → parcialmente_aprobado; Compliance → terminado con doc final; **Rejection** → needs_human_review sin doc; **Requested changes** → needs_human_review sin doc | ✅ PASS |
 
-**Total: 38 tests de Parte 3**:
+**Total: 47 tests de Parte 3**:
 - 19 unit/integration en `agentic_workflows_part3/test_part3.py` → ✅ 19/19 PASS (incluye resume-safety, iteration limit, unified checkpoint)
-- 19 integration en `tests/pipelines/test_rfp_part3_integration.py` → ✅ 19/19 PASS
+- 28 integration en `tests/pipelines/test_rfp_part3_integration.py` → ✅ **28/28 PASS** (incluye `TestThreeApprovalsHTTPEndpoint` con 5 tests HTTP reales vía `TestClient`)
 
-**Suite unit/integration:** `pytest tests/pipelines/test_rfp_part3_integration.py -v` → ✅ **19/19 PASS**
+**Suite unit/integration:** `pytest tests/pipelines/test_rfp_part3_integration.py -v` → ✅ **28/28 PASS**
 
 **Suite E2E completa (Partes 1+2+3):** `uv run python scripts/test_full_parts_123_e2e.py` → ✅ **21/21 ALL PASS**
 

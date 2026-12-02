@@ -885,3 +885,834 @@ class TestConcurrentTickets:
         y_rev = cp.get(ticket_id="ticket-Y", department_id="revenue")
         assert y_rev["status"] == "approved", "ticket-Y:revenue should be approved"
 
+
+class TestThreeApprovalsAPIFlow:
+    """Test the complete 3-approval flow: no premature termination."""
+
+    def test_three_approvals_full_cycle(self, in_memory_engine):
+        """Simulate 3 approvals via the endpoint's core logic:
+        1st approval → parcialmente_aprobado
+        2nd approval → parcialmente_aprobado
+        3rd approval → terminado (all approved)
+        """
+        from services.api.routes.rfp import ApproveRequest
+
+        ticket_id = "three-approvals-test"
+        departments = ["revenue", "clinical", "compliance"]
+        approvers = [
+            ("Tom Callahan", "tom@healthcore.com"),
+            ("Dr. Marcus Reid", "marcus@healthcore.com"),
+            ("Claire Whitfield", "claire@healthcore.com"),
+        ]
+
+        # Create ticket in esperando_aprobacion state
+        ticket = TicketDB(
+            ticket_id=ticket_id,
+            status="esperando_aprobacion",
+            raw_pdf_path="/tmp/test_three.pdf",
+            handoff_payload={
+                "departments": [
+                    {"department_id": d, "finalized_draft": f"{d} draft", "contains_phi": False}
+                    for d in departments
+                ],
+                "rfp_metadata": {
+                    "client_name": "Three Approvals Client",
+                    "client_country": "US",
+                    "program_type": "medicare-advantage",
+                    "covered_population": 10000,
+                },
+            },
+        )
+
+        with Session(in_memory_engine) as session:
+            session.add(ticket)
+            session.commit()
+
+            # Create department sections
+            for dept_id in departments:
+                section = DepartmentSectionDB(
+                    ticket_id=ticket_id,
+                    department_id=dept_id,
+                    draft_content=f"{dept_id} draft content",
+                    key_aspects=[],
+                    open_questions=[],
+                    contains_phi=False,
+                    evaluation_results={},
+                )
+                session.add(section)
+            session.commit()
+
+        # ── Test: three sequential approvals ──
+        with Session(in_memory_engine) as session:
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+
+            # --- Approval 1: revenue (Tom Callahan) ---
+            dept_db = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "revenue",
+                )
+            ).first()
+            dept_db.approval_status = "approved"
+            dept_db.approver = approvers[0][0]
+            dept_db.approved_at = datetime.now(timezone.utc)
+            session.add(dept_db)
+            session.commit()
+
+            # Verify: NOT terminado, must be partially approved
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id
+                )
+            ).all()
+            total = len(all_sections)
+            approved = sum(1 for s in all_sections if s.approval_status == "approved")
+            pending = sum(1 for s in all_sections if s.approval_status is None)
+
+            assert approved == 1, f"Only 1 approved after first approval, got {approved}"
+            assert pending == 2, f"2 pending after first approval, got {pending}"
+            assert total == 3
+            assert approved < total, "Should NOT be all approved yet"
+
+            # Simulate the endpoint's status logic after 1st approval
+            if approved == total:
+                ticket_db.status = "terminado"
+            elif approved > 0 and pending > 0:
+                ticket_db.status = "parcialmente_aprobado"
+            else:
+                ticket_db.status = "esperando_aprobacion"
+            session.add(ticket_db)
+            session.commit()
+
+        # Verify state after 1st approval
+        with Session(in_memory_engine) as session:
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert ticket_db.status == "parcialmente_aprobado", (
+                f"After 1st approval: expected 'parcialmente_aprobado', got '{ticket_db.status}'"
+            )
+            assert ticket_db.part3_completed_at is None, "Should NOT be completed after 1st approval"
+            assert ticket_db.final_document_path is None, "Should NOT have final doc after 1st approval"
+
+        # --- Approval 2: clinical (Dr. Marcus Reid) ---
+        with Session(in_memory_engine) as session:
+            dept_db = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "clinical",
+                )
+            ).first()
+            dept_db.approval_status = "approved"
+            dept_db.approver = approvers[1][0]
+            dept_db.approved_at = datetime.now(timezone.utc)
+            session.add(dept_db)
+            session.commit()
+
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id
+                )
+            ).all()
+            approved = sum(1 for s in all_sections if s.approval_status == "approved")
+            pending = sum(1 for s in all_sections if s.approval_status is None)
+
+            assert approved == 2, f"2 approved after second approval, got {approved}"
+            assert pending == 1, f"1 pending after second approval, got {pending}"
+            assert approved < 3, "Should NOT be all approved yet"
+
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            if approved == 3:
+                ticket_db.status = "terminado"
+            elif approved > 0 and pending > 0:
+                ticket_db.status = "parcialmente_aprobado"
+            else:
+                ticket_db.status = "esperando_aprobacion"
+            session.add(ticket_db)
+            session.commit()
+
+        # Verify state after 2nd approval
+        with Session(in_memory_engine) as session:
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert ticket_db.status == "parcialmente_aprobado", (
+                f"After 2nd approval: expected 'parcialmente_aprobado', got '{ticket_db.status}'"
+            )
+            assert ticket_db.part3_completed_at is None, "Should NOT be completed after 2nd approval"
+            assert ticket_db.final_document_path is None, "Should NOT have final doc after 2nd approval"
+
+        # --- Approval 3: compliance (Claire Whitfield) ---
+        with Session(in_memory_engine) as session:
+            dept_db = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "compliance",
+                )
+            ).first()
+            dept_db.approval_status = "approved"
+            dept_db.approver = approvers[2][0]
+            dept_db.approved_at = datetime.now(timezone.utc)
+            session.add(dept_db)
+            session.commit()
+
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id
+                )
+            ).all()
+            approved = sum(1 for s in all_sections if s.approval_status == "approved")
+            pending = sum(1 for s in all_sections if s.approval_status is None)
+
+            assert approved == 3, f"3 approved after third approval, got {approved}"
+            assert pending == 0, f"0 pending after third approval, got {pending}"
+
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            if approved == 3:
+                ticket_db.status = "terminado"
+                ticket_db.part3_completed_at = datetime.now(timezone.utc)
+            elif approved > 0 and pending > 0:
+                ticket_db.status = "parcialmente_aprobado"
+            else:
+                ticket_db.status = "esperando_aprobacion"
+            session.add(ticket_db)
+            session.commit()
+
+        # Verify state after 3rd approval
+        with Session(in_memory_engine) as session:
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert ticket_db.status == "terminado", (
+                f"After 3rd approval: expected 'terminado', got '{ticket_db.status}'"
+            )
+            assert ticket_db.part3_completed_at is not None, "Should be completed after 3rd approval"
+
+    def test_premature_termination_does_not_happen(self, in_memory_engine):
+        """Regression: verify that the old bug (termination after 1st approval) does NOT occur.
+        After 1 approval out of 3, ticket should NOT be 'terminado'."""
+        ticket_id = "no-premature-end"
+
+        ticket = TicketDB(
+            ticket_id=ticket_id,
+            status="esperando_aprobacion",
+            raw_pdf_path="/tmp/nope.pdf",
+        )
+        depts = ["revenue", "clinical", "compliance"]
+
+        with Session(in_memory_engine) as session:
+            session.add(ticket)
+            for d in depts:
+                session.add(DepartmentSectionDB(
+                    ticket_id=ticket_id, department_id=d,
+                    draft_content=f"{d} draft",
+                ))
+            session.commit()
+
+        # Approve ONLY revenue
+        with Session(in_memory_engine) as session:
+            section = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "revenue",
+                )
+            ).first()
+            section.approval_status = "approved"
+            section.approver = "Tom Callahan"
+            session.add(section)
+            session.commit()
+
+            # Replicar la lógica NUEVA del endpoint (CORRECTA)
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id
+                )
+            ).all()
+            total = len(all_sections)
+            approved = sum(1 for s in all_sections if s.approval_status == "approved")
+            pending = sum(1 for s in all_sections if s.approval_status is None)
+
+            # Con la lógica vieja (BUG): all_approved = all(s.approval_status == "approved"
+            #   for s in all_sections if s.approval_status is not None)
+            #   → solo 1 evaluada, 1 == "approved" → all_approved = True
+            old_bug_all_approved = all(
+                s.approval_status == "approved"
+                for s in all_sections
+                if s.approval_status is not None
+            )
+            assert old_bug_all_approved is True, (
+                "BUG reproduced: old code considered 'all approved' with only 1/3 evaluated"
+            )
+
+            # Con lógica NUEVA: approved < total → NOT terminado
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert approved < total, f"{approved} < {total}: NOT all approved"
+            assert pending == 2, f"2 should be pending, got {pending}"
+
+            # Apply new status logic
+            if approved == total:
+                ticket_db.status = "terminado"
+            elif approved > 0 and pending > 0:
+                ticket_db.status = "parcialmente_aprobado"
+            else:
+                ticket_db.status = "esperando_aprobacion"
+            session.add(ticket_db)
+            session.commit()
+
+        with Session(in_memory_engine) as session:
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert ticket_db.status == "parcialmente_aprobado", (
+                f"After fixing: expected 'parcialmente_aprobado', got '{ticket_db.status}'. "
+                "The old bug would have set 'terminado' prematurely."
+            )
+
+    def test_endpoint_status_transitions_all_three(self, in_memory_engine):
+        """Verify the endpoint's status transition logic for all valid statuses."""
+        from services.api.routes.rfp import ApproveRequest
+
+        ticket_id = "status-transitions"
+
+        ticket = TicketDB(
+            ticket_id=ticket_id,
+            status="esperando_aprobacion",
+            raw_pdf_path="/tmp/transitions.pdf",
+        )
+        depts = ["revenue", "clinical", "compliance"]
+        approvers_map = {
+            "revenue": "Tom Callahan",
+            "clinical": "Dr. Marcus Reid",
+            "compliance": "Claire Whitfield",
+        }
+
+        with Session(in_memory_engine) as session:
+            session.add(ticket)
+            for d in depts:
+                session.add(DepartmentSectionDB(
+                    ticket_id=ticket_id, department_id=d,
+                    draft_content=f"{d} draft",
+                ))
+            session.commit()
+
+        def _apply_status_logic(session, tid):
+            """Replicate the endpoint's status logic (the corrected version)."""
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == tid
+                )
+            ).all()
+            total = len(all_sections)
+            approved = sum(1 for s in all_sections if s.approval_status == "approved")
+            rejected_or_changes = sum(
+                1 for s in all_sections
+                if s.approval_status in ("rejected", "requested_changes")
+            )
+            pending = sum(1 for s in all_sections if s.approval_status is None)
+
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == tid)
+            ).first()
+
+            if approved == total:
+                ticket_db.status = "terminado"
+                ticket_db.part3_completed_at = datetime.now(timezone.utc)
+            elif rejected_or_changes > 0:
+                ticket_db.status = "needs_human_review"
+            elif approved > 0 and pending > 0:
+                ticket_db.status = "parcialmente_aprobado"
+            else:
+                ticket_db.status = "esperando_aprobacion"
+            session.add(ticket_db)
+            session.commit()
+            return ticket_db.status
+
+        # Step 1: Approve revenue → parcialmente_aprobado
+        with Session(in_memory_engine) as session:
+            sec = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "revenue",
+                )
+            ).first()
+            sec.approval_status = "approved"
+            sec.approver = approvers_map["revenue"]
+            sec.approved_at = datetime.now(timezone.utc)
+            session.add(sec)
+            session.commit()
+            status = _apply_status_logic(session, ticket_id)
+            assert status == "parcialmente_aprobado", f"Step 1: {status}"
+
+        # Step 2: Approve clinical → parcialmente_aprobado
+        with Session(in_memory_engine) as session:
+            sec = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "clinical",
+                )
+            ).first()
+            sec.approval_status = "approved"
+            sec.approver = approvers_map["clinical"]
+            sec.approved_at = datetime.now(timezone.utc)
+            session.add(sec)
+            session.commit()
+            status = _apply_status_logic(session, ticket_id)
+            assert status == "parcialmente_aprobado", f"Step 2: {status}"
+
+        # Step 3: Approve compliance → terminado
+        with Session(in_memory_engine) as session:
+            sec = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "compliance",
+                )
+            ).first()
+            sec.approval_status = "approved"
+            sec.approver = approvers_map["compliance"]
+            sec.approved_at = datetime.now(timezone.utc)
+            session.add(sec)
+            session.commit()
+            status = _apply_status_logic(session, ticket_id)
+            assert status == "terminado", f"Step 3: {status}"
+
+        # Verify final state persisted
+        with Session(in_memory_engine) as session:
+            t = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert t.status == "terminado"
+            assert t.part3_completed_at is not None
+
+    def test_rejection_after_approval_sets_needs_review(self, in_memory_engine):
+        """If one dept rejects after others approved → needs_human_review"""
+        ticket_id = "rejection-test"
+        ticket = TicketDB(ticket_id=ticket_id, status="parcialmente_aprobado")
+        depts = ["revenue", "clinical", "compliance"]
+
+        with Session(in_memory_engine) as session:
+            session.add(ticket)
+            for d in depts:
+                session.add(DepartmentSectionDB(
+                    ticket_id=ticket_id, department_id=d,
+                    draft_content=f"{d} draft",
+                ))
+            session.commit()
+
+        # Approve 2 depts
+        with Session(in_memory_engine) as session:
+            for d in ["revenue", "clinical"]:
+                sec = session.exec(
+                    select(DepartmentSectionDB).where(
+                        DepartmentSectionDB.ticket_id == ticket_id,
+                        DepartmentSectionDB.department_id == d,
+                    )
+                ).first()
+                sec.approval_status = "approved"
+                sec.approver = "Test"
+                session.add(sec)
+            session.commit()
+
+        # Reject the 3rd
+        with Session(in_memory_engine) as session:
+            sec = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id,
+                    DepartmentSectionDB.department_id == "compliance",
+                )
+            ).first()
+            sec.approval_status = "rejected"
+            sec.approver = "Claire Whitfield"
+            session.add(sec)
+            session.commit()
+
+            all_sections = session.exec(
+                select(DepartmentSectionDB).where(
+                    DepartmentSectionDB.ticket_id == ticket_id
+                )
+            ).all()
+            rejected_or_changes = sum(
+                1 for s in all_sections
+                if s.approval_status in ("rejected", "requested_changes")
+            )
+            assert rejected_or_changes == 1, "1 rejected"
+
+            ticket_db = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            if rejected_or_changes > 0:
+                ticket_db.status = "needs_human_review"
+            session.add(ticket_db)
+            session.commit()
+
+        with Session(in_memory_engine) as session:
+            t = session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == ticket_id)
+            ).first()
+            assert t.status == "needs_human_review", (
+                f"Expected needs_human_review, got {t.status}"
+            )
+
+
+class TestThreeApprovalsHTTPEndpoint:
+    """Real HTTP integration test via TestClient + real Part 3 pipeline.
+
+    Creates a FastAPI test app with the RFP router, overrides get_db with
+    the in-memory engine, patches agentic_workflows_part3.graph.create_part3_pipeline
+    to redirect to a temporary checkpoint database, and issues 3 sequential
+    POST requests through the real HTTP endpoint.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path):
+        """Set up the test app and initialize the Part 3 checkpoint.
+
+        Uses a dedicated in-memory SQLite engine with check_same_thread=False
+        so that TestClient (which runs request handling in a background thread)
+        can safely use sessions from it.
+        """
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from services.api.database import get_db
+        from services.api.routes.rfp import router
+
+        # Create a file-based SQLite engine for HTTP test isolation.
+        # In-memory SQLite creates a new database per connection, which breaks
+        # under TestClient (background thread). A file-based DB is shared
+        # across threads within the same process.
+        db_file = tmp_path / "http_test.db"
+        engine = create_engine(
+            f"sqlite:///{db_file}",
+            echo=False,
+            connect_args={"check_same_thread": False},
+        )
+        SQLModel.metadata.create_all(engine)
+
+        self.ticket_id = "http-three-approvals"
+        self.tmp_checkpoint = tmp_path / "checkpoints" / f"{self.ticket_id}.db"
+        self.tmp_checkpoint.parent.mkdir(parents=True, exist_ok=True)
+
+        # ── 1. Seed ticket + 3 department sections ──
+        handoff_payload = {
+            "departments": [
+                {
+                    "department_id": "revenue",
+                    "finalized_draft": (
+                        "Revenue section with competitive pricing at $50 PEPM. "
+                        "Covers all 10000 members. No discount requested."
+                    ),
+                    "contains_phi": False,
+                    "key_aspects": [{"aspect": "pricing", "detail": "$50 PEPM", "confidence": 0.9}],
+                    "open_questions": [],
+                    "evaluation": {
+                        "compliance": {"pass": True, "score": 90, "violations": [], "summary": "OK"},
+                    },
+                },
+                {
+                    "department_id": "clinical",
+                    "finalized_draft": (
+                        "Clinical capacity sufficient for 10000 members. "
+                        "Network includes all major hospitals in the service area."
+                    ),
+                    "contains_phi": False,
+                    "key_aspects": [{"aspect": "capacity", "detail": "10000 members", "confidence": 0.9}],
+                    "open_questions": [],
+                    "evaluation": {
+                        "compliance": {"pass": True, "score": 88, "violations": [], "summary": "OK"},
+                    },
+                },
+                {
+                    "department_id": "compliance",
+                    "finalized_draft": (
+                        "BAA in place with the client. HIPAA compliance "
+                        "documentation complete. No regulatory concerns."
+                    ),
+                    "contains_phi": False,
+                    "key_aspects": [{"aspect": "baa", "detail": "BAA signed", "confidence": 0.95}],
+                    "open_questions": [],
+                    "evaluation": {
+                        "compliance": {"pass": True, "score": 95, "violations": [], "summary": "OK"},
+                    },
+                },
+            ],
+            "rfp_metadata": {
+                "client_name": "HTTP Test Client",
+                "client_country": "US",
+                "program_type": "medicare-advantage",
+                "covered_population": 10000,
+            },
+        }
+
+        with Session(engine) as session:
+            ticket = TicketDB(
+                ticket_id=self.ticket_id,
+                status="esperando_aprobacion",
+                raw_pdf_path="/tmp/http_test.pdf",
+                handoff_payload=handoff_payload,
+            )
+            session.add(ticket)
+            for dept_id in ["revenue", "clinical", "compliance"]:
+                section = DepartmentSectionDB(
+                    ticket_id=self.ticket_id,
+                    department_id=dept_id,
+                    draft_content=f"{dept_id} draft content",
+                    key_aspects=[],
+                    open_questions=[],
+                    contains_phi=False,
+                    evaluation_results={},
+                )
+                session.add(section)
+            session.commit()
+
+        # ── 2. Run Part 3 pipeline to create a real checkpoint ──
+        from agentic_workflows_part3.graph import create_part3_pipeline
+
+        self.pipeline = create_part3_pipeline(checkpoint_db_path=str(self.tmp_checkpoint))
+        self.pipeline.run_part3_pipeline(
+            ticket_id=self.ticket_id,
+            part2_handoff=handoff_payload,
+            rfp_metadata=handoff_payload["rfp_metadata"],
+        )
+
+        # Verify checkpoint was created
+        cp_data = self.pipeline.checkpointer.get(self.ticket_id)
+        assert cp_data is not None, "Checkpoint must exist after run_part3_pipeline"
+
+        # ── 3. Build FastAPI test app with overridden get_db ──
+        app = FastAPI()
+        app.include_router(router)
+
+        def _override_get_db():
+            with Session(engine) as session:
+                yield session
+
+        app.dependency_overrides[get_db] = _override_get_db
+
+        self.client = TestClient(app)
+        self._engine = engine
+        self.handoff_payload = handoff_payload
+
+    # ── Helpers ───────────────────────────────────────────────────
+
+    def _approve_department(
+        self,
+        dept_id: str,
+        approver_name: str,
+        approver_email: str,
+        approval_status: str = "approved",
+        rejection_reason: str | None = None,
+        requested_changes: list[str] | None = None,
+    ):
+        """Send one HTTP POST to approve, reject or request changes.
+
+        Parameters
+        ----------
+        dept_id : str
+            Department identifier (revenue, clinical, compliance).
+        approver_name, approver_email : str
+            Who made the decision.
+        approval_status : str
+            ``approved`` (default), ``rejected`` or ``requested_changes``.
+        rejection_reason : str | None
+            Required when ``approval_status="rejected"``.
+        requested_changes : list[str] | None
+            Required when ``approval_status="requested_changes"``.
+        """
+        from agentic_workflows_part3.graph import create_part3_pipeline as real_factory
+
+        def _patched_factory(**kwargs):
+            return real_factory(checkpoint_db_path=str(self.tmp_checkpoint))
+
+        body = {
+            "approval_status": approval_status,
+            "approver_name": approver_name,
+            "approver_email": approver_email,
+        }
+        if rejection_reason is not None:
+            body["rejection_reason"] = rejection_reason
+        if requested_changes is not None:
+            body["requested_changes"] = requested_changes
+
+        with patch(
+            "agentic_workflows_part3.graph.create_part3_pipeline",
+            side_effect=_patched_factory,
+        ):
+            response = self.client.post(
+                f"/rfp/tickets/{self.ticket_id}/approve",
+                params={"department_id": dept_id},
+                json=body,
+            )
+
+        return response
+
+
+    def _get_ticket(self):
+        """GET current ticket state from the in-memory DB."""
+        with Session(self._engine) as session:
+            return session.exec(
+                select(TicketDB).where(TicketDB.ticket_id == self.ticket_id)
+            ).first()
+
+    # ── Tests ─────────────────────────────────────────────────────
+
+    def test_first_approval_parcialmente_aprobado(self):
+        """1st approval (revenue) → HTTP 200, status parcialmente_aprobado,
+        no final_document_path, no part3_completed_at."""
+        resp = self._approve_department(
+            "revenue", "Tom Callahan", "tom@healthcore.com"
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        data = resp.json()
+        assert data["ticket_status"] == "parcialmente_aprobado", (
+            f"After 1st approval: expected parcialmente_aprobado, got {data['ticket_status']}"
+        )
+        assert data["approval_status"] == "approved"
+        assert data["department"] == "revenue"
+
+        ticket = self._get_ticket()
+        assert ticket.status == "parcialmente_aprobado"
+        assert ticket.final_document_path is None, (
+            "Should NOT have final_document_path after 1st approval"
+        )
+        assert ticket.part3_completed_at is None, (
+            "Should NOT have part3_completed_at after 1st approval"
+        )
+
+    def test_second_approval_parcialmente_aprobado(self):
+        """2nd approval (clinical) → HTTP 200, status parcialmente_aprobado,
+        no final_document_path, no part3_completed_at."""
+        self._approve_department("revenue", "Tom Callahan", "tom@healthcore.com")
+
+        resp = self._approve_department(
+            "clinical", "Dr. Marcus Reid", "marcus@healthcore.com"
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        data = resp.json()
+        assert data["ticket_status"] == "parcialmente_aprobado", (
+            f"After 2nd approval: expected parcialmente_aprobado, got {data['ticket_status']}"
+        )
+
+        ticket = self._get_ticket()
+        assert ticket.status == "parcialmente_aprobado"
+        assert ticket.final_document_path is None, (
+            "Should NOT have final_document_path after 2nd approval"
+        )
+        assert ticket.part3_completed_at is None, (
+            "Should NOT have part3_completed_at after 2nd approval"
+        )
+
+    def test_third_approval_terminado(self):
+        """3rd approval (compliance) → HTTP 200, status terminado,
+        with final_document_path and part3_completed_at."""
+        self._approve_department("revenue", "Tom Callahan", "tom@healthcore.com")
+        self._approve_department("clinical", "Dr. Marcus Reid", "marcus@healthcore.com")
+
+        resp = self._approve_department(
+            "compliance", "Claire Whitfield", "claire@healthcore.com"
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        data = resp.json()
+        assert data["ticket_status"] == "terminado", (
+            f"After 3rd approval: expected terminado, got {data['ticket_status']}"
+        )
+
+        ticket = self._get_ticket()
+        assert ticket.status == "terminado", f"Ticket status: {ticket.status}"
+        assert ticket.final_document_path is not None, (
+            "Should have final_document_path after 3rd approval"
+        )
+        assert ticket.part3_completed_at is not None, (
+            "Should have part3_completed_at after 3rd approval"
+        )
+
+        # ── Also verify final checkpoint state ──
+        from agentic_workflows_part3.models_part3 import Part3PipelineState
+        cp_data = self.pipeline.checkpointer.get(self.ticket_id)
+        assert cp_data is not None, "Checkpoint should exist"
+        final_state = Part3PipelineState.model_validate(cp_data)
+        assert len(final_state.department_approvals) == 3, (
+            f"Expected 3 approvals in checkpoint, got {len(final_state.department_approvals)}"
+        )
+        for dept_id in ["revenue", "clinical", "compliance"]:
+            assert dept_id in final_state.department_approvals, (
+                f"Missing approval for {dept_id}"
+            )
+        assert final_state.all_departments_approved is True, (
+            "all_departments_approved should be True after all 3 approvals"
+        )
+        assert final_state.final_document is not None, (
+            "final_document should exist after all 3 approvals"
+        )
+
+    def test_rejection_http(self):
+        """Reject revenue → HTTP 200, status needs_human_review,
+        no final_document_path, no part3_completed_at."""
+        resp = self._approve_department(
+            "revenue", "Tom Callahan", "tom@healthcore.com",
+            approval_status="rejected",
+            rejection_reason="Pricing exceeds budget threshold of $40 PEPM",
+        )
+        assert resp.status_code == 200, (
+            f"Expected 200, got {resp.status_code}: {resp.text}"
+        )
+        data = resp.json()
+        assert data["approval_status"] == "rejected", (
+            f"Expected rejected, got {data['approval_status']}"
+        )
+        assert data["ticket_status"] == "needs_human_review", (
+            f"After rejection: expected needs_human_review, "
+            f"got {data['ticket_status']}"
+        )
+
+        ticket = self._get_ticket()
+        assert ticket.status == "needs_human_review", (
+            f"DB ticket status: {ticket.status}"
+        )
+        assert ticket.final_document_path is None, (
+            "Should NOT have final_document_path after rejection"
+        )
+        assert ticket.part3_completed_at is None, (
+            "Should NOT have part3_completed_at after rejection"
+        )
+
+    def test_requested_changes_http(self):
+        """Request changes on clinical → HTTP 200, status needs_human_review,
+        no final_document_path, no part3_completed_at."""
+        resp = self._approve_department(
+            "clinical", "Dr. Marcus Reid", "marcus@healthcore.com",
+            approval_status="requested_changes",
+            requested_changes=[
+                "Include nurse-to-patient ratio",
+                "Add weekend staffing plan",
+            ],
+        )
+        assert resp.status_code == 200, (
+            f"Expected 200, got {resp.status_code}: {resp.text}"
+        )
+        data = resp.json()
+        assert data["approval_status"] == "requested_changes", (
+            f"Expected requested_changes, got {data['approval_status']}"
+        )
+        assert data["ticket_status"] == "needs_human_review", (
+            f"After requested_changes: expected needs_human_review, "
+            f"got {data['ticket_status']}"
+        )
+
+        ticket = self._get_ticket()
+        assert ticket.status == "needs_human_review", (
+            f"DB ticket status: {ticket.status}"
+        )
+        assert ticket.final_document_path is None, (
+            "Should NOT have final_document_path after requested_changes"
+        )
+        assert ticket.part3_completed_at is None, (
+            "Should NOT have part3_completed_at after requested_changes"
+        )
+

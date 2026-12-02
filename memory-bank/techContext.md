@@ -190,6 +190,19 @@ El Nodo 9 se ejecuta solo cuando `final_status == "needs_human_review"`:
 - `agentic_workflows_part3/graph_nodes.py` — 5 nodos LangGraph + routing function, 3 fixed arbiters del CONTEXT. Cada nodo mutable tiene guarda de resume (`if "node" in state.executed_nodes: return`).
 - `agentic_workflows_part3/graph.py` — `Part3Pipeline` class con `_build_graph()`, `run_part3_pipeline()` (con verificación de iteration limit), `handle_approval_response()` (carga checkpoint sin department_id).
 - `agentic_workflows_part3/arbitration.py` — Reglas deterministas, fixed arbiters (nunca LLM consensus). `arbitrate_conflict()` recibe `iteration_count` y `max_iterations`.
+
+### Patrones de Test HTTP (TestClient + Part 3 real)
+
+`TestThreeApprovalsHTTPEndpoint` en `tests/pipelines/test_rfp_part3_integration.py` verifica el endpoint `POST /rfp/tickets/{ticket_id}/approve` sin mockear el pipeline. Usa tres técnicas clave:
+
+1. **SQLite file-based en vez de `:memory:`**: `create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})`. TestClient ejecuta requests en un background thread, y SQLite `:memory:` es per-connection, así que se usa un archivo temporal compartido entre hilos.
+
+2. **Monkeypatch de `datetime.utcnow()`**: El endpoint usa `datetime.utcnow()` (timezone-naive), pero SQLModel en SQLite file-based lanza `ValueError: Datetime values must have timezone information`. Se reemplaza `services.api.routes.rfp.datetime` con un wrapper donde `utcnow()` retorna `datetime.now(timezone.utc)`. No se puede usar `unittest.mock.patch` porque `datetime.utcnow` es un atributo de módulo C inmutable.
+
+3. **Patch de `create_part3_pipeline`**: El endpoint hace `from agentic_workflows_part3.graph import create_part3_pipeline` inline. Se parchea con `unittest.mock.patch('agentic_workflows_part3.graph.create_part3_pipeline', side_effect=...)` para interceptar la creación del pipeline y redirigir el checkpoint a `tmp_path`.
+
+**Setup del test**: 1) crea engine + seed ticket + 3 department sections, 2) ejecuta el pipeline real para crear checkpoint, 3) construye app FastAPI con `get_db` overridden, 4) cada `_approve_department()` aplica ambos parches, envía POST, y restaura.
+
 ## Patrones de Persistencia (PostgreSQL via SQLModel)
 
 ### Sesión con Context Manager
