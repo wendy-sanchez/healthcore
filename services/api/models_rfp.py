@@ -113,6 +113,8 @@ class RfpMetadataDB(SQLModel, table=True):
     """Número de oraciones del Markdown."""
     estimated_complexity: str | None = Field(default=None, max_length=16)
     """low / medium / high — estimación de complejidad."""
+    rfp_id: str | None = Field(default=None, max_length=64)
+    """Identificador de la RFP extraído del documento (ej. 'RFP-2026-001')."""
     has_phi: bool = Field(default=False)
     """True si el clasificador detectó PHI en el documento."""
 

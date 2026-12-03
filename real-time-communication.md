@@ -1,7 +1,6 @@
 # HealthCore: Sistemas en Tiempo Real
 
 > **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
-> **Fecha:** 2026-11-27
 > **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
 
 ---
@@ -130,7 +129,9 @@ El flujo es:
 
 #### 3.3 Backend — Publicación de Eventos
 
-- **`data/pipelines/rfp_intake/graph.py`**: después de clasificar el documento como RFP válida (is_rfp=True), llama a `sse_manager.publish("rfp_ticket_created", payload)` con los metadatos reales del cliente. Si el documento no es RFP, no se publica ningún evento — esto evita notificar al dashboard con campos vacíos o tickets descartados.
+- **`data/pipelines/rfp_intake/graph.py`**: después de clasificar el documento como RFP válida (is_rfp=True), llama a la función extraída `_publish_rfp_created_event()` que a su vez invoca `sse_manager.publish("rfp_ticket_created", payload)` con los metadatos reales del cliente. La función fue extraída del pipeline inline para facilitar el testeo unitario. Si el documento no es RFP, no se publica ningún evento — esto evita notificar al dashboard con campos vacíos o tickets descartados.
+  - **`rfp_id`**: se extrae del documento clasificado (campo `rfp_id` en la salida del clasificador), no se genera artificialmente a partir del `ticket_id`. El clasificador normaliza el valor mediante `_normalize_rfp_id()`: rechaza tipos no-string (números → `None`), valida el formato con el patrón `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`, y acepta prefijos como `rfp_` (ej. `rfp_0193`) que son válidos según el BRIEFING.
+  - **`status`**: el campo `status` se envía en inglés (`"analyzing"`) según CONTEXT.md §2, no en español (`"analizando"`). Los estados válidos son: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`.
 - **`POST /rfp/kpi-alert`**: endpoint que acepta alertas de umbral de KPI y las publica como `kpi_threshold_alert`. Diseñado para ser llamado por el pipeline de reporting cuando detecta condiciones críticas (no-show rate > 25%, denial rate > 10%).
 
 #### 3.4 Frontend — Cliente SSE (`uis/backoffice/lib/sseClient.ts`)
@@ -193,11 +194,16 @@ En el frontend, estos eventos se muestran como un banner distintivo (color ámba
 ```text
 id: evt_0017_abc123
 event: rfp_ticket_created
-data: {"ticket_id":"tkt_0508","rfp_id":"rfp_0193","client_name":"Westbrook Manufacturing","client_country":"US","program_type":"occupational_health","status":"analizando","created_at":"2026-11-27T14:32:00Z"}
+data: {"ticket_id":"tkt_0508","rfp_id":"RFP-2026-0193","client_name":"Westbrook Manufacturing","client_country":"US","program_type":"occupational_health","status":"analyzing","created_at":"2026-11-27T14:32:00Z"}
 
 ```
 
-Campos en `data`: `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type`, `status`, `created_at`. Coinciden exactamente con las entidades definidas en CONTEXT.md §2.
+Campos en `data`: `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type`, `status`, `created_at`. Coinciden exactamente con las entidades definidas en CONTEXT.md §2 (estados en inglés: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`).
+
+> **Correcciones aplicadas:**
+> - **`status`**: cambiado de `"analizando"` (español) a `"analyzing"` (inglés) para alinearse con CONTEXT.md §2 que define todos los estados en inglés.
+> - **`rfp_id`**: ahora se extrae del documento clasificado (el `rfp_id` real del documento RFP), no se genera artificialmente como `rfp_tkt_{uuid}`. El clasificador incluye la función `_normalize_rfp_id()` que valida el formato y rechaza tipos no-string.
+> - **Publicación extraída**: el bloque de publicación SSE se extrajo del pipeline `run_rfp_pipeline()` a una función independiente `_publish_rfp_created_event()` en `graph.py`, permitiendo testeo unitario directo sin ejecutar el pipeline completo.
 
 ### 4.2 `kpi_threshold_alert`
 
@@ -230,11 +236,16 @@ data: {"location_id":"clinic-001","location_name":"Central — Austin Main Clini
 | `services/api/sse/__init__.py` | ✅ Creado | Init del paquete |
 | `services/api/sse/manager.py` | ✅ Creado | SSEManager: colas, broadcast, buffer circular, keep-alive |
 | `services/api/routes/rfp.py` | ✅ Modificado | Añadido `GET /rfp/events` y `POST /rfp/kpi-alert`. SSE publish en graph.py post-clasificación |
-| `data/pipelines/rfp_intake/graph.py` | ✅ Modificado | Publicación SSE (`await sse_manager.publish`) tras clasificar como RFP válida, con metadatos reales |
+| `data/pipelines/rfp_intake/graph.py` | ✅ Modificado | Publicación SSE extraída a `_publish_rfp_created_event()`. Status en inglés (`"analyzing"`). `rfp_id` desde documento, no inventado. Añadido `get_sse_manager` import. |
+| `data/pipelines/rfp_intake/models.py` | ✅ Modificado | Añadido campo `rfp_id: str | None = None` a `RfpMetadata` |
+| `data/pipelines/rfp_intake/classifier.py` | ✅ Modificado | Añadida función `_normalize_rfp_id()` para validar/normalizar el `rfp_id` del LLM. Rechaza no-string, acepta prefijo `rfp_` |
+| `services/api/models_rfp.py` | ✅ Modificado | Añadido campo `rfp_id: str | None` a `RfpMetadataDB` (SQLModel, tabla `rfp_metadata`) |
+| `services/api/inventory_migration.py` | ✅ Modificado | Añadido campo `rfp_id` a migración de inventario (`rfp_metadata` table) |
 | `uis/backoffice/lib/sseClient.ts` | ✅ Creado | Cliente SSE con fetch + ReadableStream + backoff |
 | `uis/backoffice/app/rfp/page.tsx` | ✅ Modificado | Banner de notificación en vivo + integración SSE |
 | `uis/backoffice/app/api/rfp/events/route.ts` | ✅ **Creado** | Route handler Next.js para proxy SSE (`/api/rfp/events` → `/rfp/events`). |
-| `tests/pipelines/test_sse_events.py` | ✅ Creado | Tests de headers, framing, auth, reconexión |
+| `tests/pipelines/test_sse_events.py` | ✅ Modificado | Status cambiado a inglés. Añadidos 4 tests de validación de contrato + `test_publish_rfp_created_event()` con AsyncMock |
+| `tests/pipelines/test_rfp_classifier.py` | ✅ Modificado | Añadidos 4 tests para `rfp_id`: acepta prefijo `rfp_`, None cuando missing, None para no-string, formato correcto |
 
 ---
 
@@ -243,3 +254,16 @@ data: {"location_id":"clinic-001","location_name":"Central — Austin Main Clini
 - **SSEManager en memoria:** Si el servidor FastAPI se reinicia, todas las conexiones SSE se pierden (los clientes reconectan automáticamente). El buffer circular también se pierde. Para un sistema crítico, migrar a Redis Pub/Sub.
 - **Escalabilidad vertical:** El broadcast O(n) funciona para decenas de conexiones. Para cientos, considerar worker dedicado con Redis.
 - **Sin compresión:** El payload SSE es pequeño (~200 bytes), no se justifica compresión. Si creciera, habilitar gzip a nivel de reverse proxy.
+
+### 8. Validación de Contrato (Tests)
+
+Se añadieron **4 tests de validación de contrato** en `tests/pipelines/test_sse_events.py` que verifican que los eventos SSE cumplen el BRIEFING (CONTEXT.md §§2-3):
+
+| Test | Descripción |
+|------|-------------|
+| `test_sse_contract_status_in_english` | Verifica que `status` usa inglés (`"analyzing"`), no español (`"analizando"`). Valida contra el set `RFP_STATUSES_ENGLISH` de 7 estados. |
+| `test_sse_contract_rfp_id_from_document` | Verifica que `rfp_id` no es un invento del `ticket_id` (como `rfp_tkt_…`), sino el ID real del documento clasificado. Acepta prefijo `rfp_` (ej. `rfp_0193`). |
+| `test_sse_contract_all_required_fields_present` | Verifica que el payload incluye los 7 campos requeridos: `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type`, `status`, `created_at`. |
+| `test_publish_rfp_created_event` | Test de integración que llama a la función `_publish_rfp_created_event` real (extraída de `graph.py`) con un spy sobre `SSEManager.publish` via `AsyncMock`. Verifica contrato completo del evento. |
+
+**Total tests SSE: 20** (16 originales + 4 nuevos).

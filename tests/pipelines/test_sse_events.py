@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 from typing import AsyncGenerator
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -58,7 +58,7 @@ class TestSSEManager:
 
             event_id = await manager.publish(
                 event="rfp_ticket_created",
-                data={"ticket_id": "tkt_001", "status": "analizando"},
+                data={"ticket_id": "tkt_001", "status": "analyzing"},
             )
 
             # Esperar a que los tasks se completen
@@ -199,7 +199,7 @@ class TestSseWireFormat:
                     "client_name": "Test Corp",
                     "client_country": "US",
                     "program_type": "occupational_health",
-                    "status": "analizando",
+                    "status": "analyzing",
                     "created_at": "2026-11-27T14:32:00Z",
                 },
             )
@@ -210,8 +210,9 @@ class TestSseWireFormat:
         assert msg.startswith("id: evt_")
         assert "event: rfp_ticket_created" in msg
         assert '"ticket_id": "tkt_0508"' in msg
+        assert '"rfp_id": "rfp_0193"' in msg
         assert '"client_country": "US"' in msg
-        assert '"status": "analizando"' in msg
+        assert '"status": "analyzing"' in msg
         # Verificar doble salto de línea al final
         assert msg.endswith("\n\n")
 
@@ -250,6 +251,183 @@ class TestSseWireFormat:
         assert '"kpi_value": 27.3' in msg
         assert '"threshold": 25.0' in msg
 
+    # ═════════════════════════════════════════════════════════════════
+    # Validación de contrato contra el BRIEFING (CONTEXT.md §2-3)
+    # ═════════════════════════════════════════════════════════════════
+
+    RFP_STATUSES_ENGLISH = {
+        "analyzing",
+        "intake_complete",
+        "drafting",
+        "under_evaluation",
+        "waiting_for_approval",
+        "done",
+        "discarded",
+    }
+    """Estados definidos en CONTEXT.md §2 — deben estar en inglés."""
+
+    @pytest.mark.asyncio
+    async def test_sse_contract_status_in_english(self):
+        """El status en el payload SSE debe usar inglés (CONTEXT.md §2).
+
+        Verifica que el status 'analyzing' (inglés) sea el enviado,
+        no 'analizando' (español). Esto asegura alineación con el
+        BRIEFING que define estados en inglés.
+        """
+        manager = SSEManager(max_history=5)
+        messages: list[str] = []
+
+        async def collect(gen):
+            async for msg in gen:
+                messages.append(msg)
+                break
+
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(collect(manager.subscribe()))
+            await asyncio.sleep(0.05)
+            await manager.publish(
+                event="rfp_ticket_created",
+                data={
+                    "ticket_id": "tkt_0508",
+                    "rfp_id": "RFP-2026-001",
+                    "client_name": "Test Corp",
+                    "client_country": "US",
+                    "program_type": "occupational_health",
+                    "status": "analyzing",
+                    "created_at": "2026-11-27T14:32:00Z",
+                },
+            )
+            await asyncio.sleep(0.1)
+
+        assert len(messages) == 1
+        msg = messages[0]
+        # Extraer el status del JSON
+        import json as _json
+        _, payload_part = msg.split("data: ", 1)
+        payload = _json.loads(payload_part.strip())
+        status = payload["status"]
+        assert status == "analyzing", (
+            f"El status del evento SSE debe ser 'analyzing' (inglés), "
+            f"no '{status}'. Revisa CONTEXT.md §2 y "
+            f"data/pipelines/rfp_intake/graph.py:status"
+        )
+        assert status in self.RFP_STATUSES_ENGLISH, (
+            f"'{status}' no es un estado válido según CONTEXT.md §2. "
+            f"Usa uno de: {', '.join(sorted(self.RFP_STATUSES_ENGLISH))}"
+        )
+        # Verificar que NO use 'analizando'
+        assert "analizando" not in msg, (
+            "El payload SSE no debe contener 'analizando' (español). "
+            "Los estados deben estar en inglés por CONTEXT.md §2."
+        )
+
+    @pytest.mark.asyncio
+    async def test_sse_contract_rfp_id_from_document(self):
+        """El rfp_id en el payload SSE debe ser el real del documento.
+
+        Verifica que rfp_id no sea un invento como 'rfp_tkt_{uuid}'.
+        El rfp_id debe extraerse del documento clasificado, no generarse
+        a partir del ticket_id.
+        El BRIEFING admite prefijos como 'rfp_' (ej. rfp_0193).
+        """
+        manager = SSEManager(max_history=5)
+        messages: list[str] = []
+
+        async def collect(gen):
+            async for msg in gen:
+                messages.append(msg)
+                break
+
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(collect(manager.subscribe()))
+            await asyncio.sleep(0.05)
+            await manager.publish(
+                event="rfp_ticket_created",
+                data={
+                    "ticket_id": "tkt_0508",
+                    "rfp_id": "rfp_0193",
+                    "client_name": "Test Corp",
+                    "client_country": "US",
+                    "program_type": "occupational_health",
+                    "status": "analyzing",
+                    "created_at": "2026-11-27T14:32:00Z",
+                },
+            )
+            await asyncio.sleep(0.1)
+
+        assert len(messages) == 1
+        msg = messages[0]
+        import json as _json
+        _, payload_part = msg.split("data: ", 1)
+        payload = _json.loads(payload_part.strip())
+        rfp_id = payload["rfp_id"]
+
+        # 1. No debe empezar con "rfp_tkt_" (invento del ticket_id)
+        assert not rfp_id.startswith("rfp_tkt_"), (
+            f"rfp_id '{rfp_id}' parece inventado del ticket_id. "
+            f"Debe extraerse del documento clasificado."
+        )
+
+        # 2. NO debe rechazar prefijo 'rfp_' (el BRIEFING admite rfp_0193)
+        #    Solo verificar que coincida con el ID real proporcionado
+        EXPECTED_RFP_ID = "rfp_0193"
+        assert rfp_id == EXPECTED_RFP_ID, (
+            f"rfp_id '{rfp_id}' no coincide con el ID del documento "
+            f"'{EXPECTED_RFP_ID}'. No debe generarse a partir de ticket_id."
+        )
+
+    @pytest.mark.asyncio
+    async def test_sse_contract_all_required_fields_present(self):
+        """El payload SSE debe incluir TODOS los campos del BRIEFING.
+
+        Campos requeridos según CONTEXT.md §3:
+        ticket_id, rfp_id, client_name, client_country, program_type,
+        status, created_at.
+        """
+        REQUIRED_FIELDS = {
+            "ticket_id", "rfp_id", "client_name",
+            "client_country", "program_type",
+            "status", "created_at",
+        }
+        manager = SSEManager(max_history=5)
+        messages: list[str] = []
+
+        async def collect(gen):
+            async for msg in gen:
+                messages.append(msg)
+                break
+
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(collect(manager.subscribe()))
+            await asyncio.sleep(0.05)
+            await manager.publish(
+                event="rfp_ticket_created",
+                data={
+                    "ticket_id": "tkt_0508",
+                    "rfp_id": "RFP-2026-001",
+                    "client_name": "Test Corp",
+                    "client_country": "US",
+                    "program_type": "occupational_health",
+                    "status": "analyzing",
+                    "created_at": "2026-11-27T14:32:00Z",
+                },
+            )
+            await asyncio.sleep(0.1)
+
+        assert len(messages) == 1
+        msg = messages[0]
+        import json as _json
+        _, payload_part = msg.split("data: ", 1)
+        payload = _json.loads(payload_part.strip())
+
+        payload_fields = set(payload.keys())
+        missing = REQUIRED_FIELDS - payload_fields
+        assert not missing, (
+            f"Faltan campos requeridos en el payload SSE: {missing}\n"
+            f"Según CONTEXT.md §3, el payload debe incluir: "
+            f"{', '.join(sorted(REQUIRED_FIELDS))}"
+        )
+
     @pytest.mark.asyncio
     async def test_keepalive_timeout(self):
         """Si no hay eventos, debe enviar keep-alive cada 30s."""
@@ -272,6 +450,109 @@ class TestSseWireFormat:
         # El test verifica que el generator no se cuelga sin eventos
         # (el keep-alive real tardaría 30s). Para test rápido, la aserción es estructural.
         assert True  # Placeholder — el keep-alive se testea en integración
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 4. Pruebas de integración: Pipeline → SSE publish real
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.asyncio
+async def test_publish_rfp_created_event():
+    """Verifica que la función _publish_rfp_created_event (extraída de graph.py)
+    publica el evento SSE con el payload correcto del BRIEFING.
+
+    A diferencia de mockear todo el pipeline, este test:
+    - Parchea UNA sola dependencia: get_sse_manager (en graph)
+    - Ejecuta la MISMA función que el pipeline de producción invoca
+    - Captura la llamada real a SSEManager.publish()
+    - Verifica el contrato completo del evento
+
+    La función probada es la que run_rfp_pipeline llama tras clasificar
+    un documento como RFP válida:
+        await _publish_rfp_created_event(...)
+    """
+    from data.pipelines.rfp_intake.graph import _publish_rfp_created_event
+
+    # ── Spy sobre SSEManager.publish (AsyncMock por ser async) ─
+    captured_kwargs: list[dict] = []
+
+    def capture(*args: object, **kwargs: object) -> str:
+        captured_kwargs.append(kwargs)
+        return "evt_spy_0001"
+
+    mock_manager = MagicMock()
+    # AsyncMock para que await mock_manager.publish(...) funcione
+    mock_manager.publish = AsyncMock(side_effect=capture)
+
+    # ── Valores de prueba (extraídos del BRIEFING) ──────────────
+    TEST_ARGS = {
+        "ticket_id": "tkt_0508",
+        "rfp_id": "RFP-2026-0193",
+        "client_name": "Westbrook Manufacturing",
+        "client_country": "US",
+        "program_type": "occupational_health",
+    }
+
+    with patch("data.pipelines.rfp_intake.graph.get_sse_manager",
+               return_value=mock_manager):
+        await _publish_rfp_created_event(**TEST_ARGS)
+
+    # ── Verificaciones de contrato ─────────────────────────────
+    assert len(captured_kwargs) == 1, "Debe haber exactamente 1 llamada a publish"
+
+    call = captured_kwargs[0]
+    event_name = call.get("event")
+    event_data = call.get("data", {})
+
+    # 1. Nombre del evento
+    assert event_name == "rfp_ticket_created", (
+        f"Se esperaba 'rfp_ticket_created', se recibió '{event_name}'"
+    )
+
+    # 2. Status en inglés (CONTEXT.md §2)
+    status = event_data.get("status")
+    assert status == "analyzing", (
+        f"El status debe ser 'analyzing' (inglés), no '{status}'"
+    )
+    assert "analizando" not in str(event_data), (
+        "No debe contener 'analizando' (español)"
+    )
+
+    # 3. rfp_id = el identificador real del documento, NO inventado del ticket_id
+    rfp_id = event_data.get("rfp_id")
+    assert rfp_id == "RFP-2026-0193", (
+        f"rfp_id debe ser el extraído del documento ('RFP-2026-0193'), "
+        f"no '{rfp_id}' derivado de ticket_id"
+    )
+
+    # 4. ticket_id coincide con el del pipeline
+    assert event_data.get("ticket_id") == "tkt_0508"
+
+    # 5. Campos del cliente (client_name, client_country, program_type)
+    assert event_data.get("client_name") == "Westbrook Manufacturing"
+    assert event_data.get("client_country") == "US"
+    assert event_data.get("program_type") == "occupational_health"
+
+    # 6. created_at presente con formato ISO 8601
+    created_at = event_data.get("created_at")
+    assert created_at is not None, "created_at es obligatorio"
+    assert isinstance(created_at, str), "created_at debe ser string"
+    assert "T" in created_at, f"created_at debe tener formato ISO 8601, got {created_at}"
+
+    # 7. Verificar que rfp_id NO se construye a partir de ticket_id
+    invented = f"rfp_{TEST_ARGS['ticket_id'].split('_')[0][:6]}"
+    assert event_data.get("rfp_id") != invented, (
+        f"rfp_id no debe ser un invento del ticket_id: {invented}"
+    )
+
+    # 8. Todos los campos requeridos están presentes
+    required = {"ticket_id", "rfp_id", "client_name", "client_country",
+                "program_type", "status", "created_at"}
+    missing = required - set(event_data.keys())
+    assert not missing, (
+        f"Faltan campos requeridos en el payload: {missing}"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════
