@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 from pathlib import Path
 from typing import AsyncGenerator
@@ -468,18 +468,24 @@ async def approve_ticket_department(
     """Registra una aprobación/rechazo de un departamento del pipeline Parte 3.
 
     Valida que el ticket exista, que esté en estado 'esperando_aprobacion',
-    persiste la respuesta en PostgreSQL, y si todos los departamentos han
-    aprobado, desencadena la síntesis del documento final.
+    persiste la respuesta en PostgreSQL, delega en el pipeline Part3 para
+    llevar el checkpoint y determinar si todos los departamentos aprobaron,
+    y solo entonces sintetiza el documento final y marca el ticket 'terminado'.
     """
     # 1. Validar ticket
     ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
 
-    if ticket.status not in ("esperando_aprobacion", "needs_human_review"):
+    valid_states = {"esperando_aprobacion", "parcialmente_aprobado", "needs_human_review"}
+    if ticket.status not in valid_states:
         raise HTTPException(
             status_code=400,
-            detail=f"El ticket está en estado '{ticket.status}'. Solo se aceptan aprobaciones en estado 'esperando_aprobacion'.",
+            detail=(
+                f"El ticket está en estado '{ticket.status}'. "
+                f"Solo se aceptan aprobaciones en estados: "
+                f"{', '.join(sorted(valid_states))}."
+            ),
         )
 
     # 2. Validar department_id exists
@@ -490,17 +496,59 @@ async def approve_ticket_department(
         )
     ).first()
     if not department:
-        raise HTTPException(status_code=404, detail=f"Departamento '{department_id}' no encontrado para este ticket")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Departamento '{department_id}' no encontrado para este ticket",
+        )
 
     # 3. Validar approval_status
     valid_statuses = {"approved", "rejected", "requested_changes"}
     if body.approval_status not in valid_statuses:
-        raise HTTPException(status_code=400, detail=f"approval_status debe ser uno de: {', '.join(sorted(valid_statuses))}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"approval_status debe ser uno de: {', '.join(sorted(valid_statuses))}",
+        )
 
-    # 4. Persistir approbación en DepartmentSectionDB
+    # ── Delegar en el pipeline Part3 ──────────────────────────────
+    # El pipeline maneja el checkpoint scoped al ticket, registra la
+    # aprobación, verifica si todas las aprobaciones están completas
+    # y solo entonces genera el documento final.
+    checkpoint_dir = Path("/workspaces/healthcore/data/checkpoints")
+    checkpoint_db_path = str(checkpoint_dir / f"{ticket_id}.db")
+
+    # ── Delegar en el pipeline Part3 (obligatorio) ─────────────────
+    # El pipeline maneja el checkpoint scoped al ticket, registra la
+    # aprobación, verifica si todas las aprobaciones están completas
+    # y solo entonces genera el documento final.
+    # Sin el pipeline no se puede completar la aprobación.
+    from agentic_workflows_part3.graph import create_part3_pipeline
+
+    pipeline = create_part3_pipeline(checkpoint_db_path=checkpoint_db_path)
+
+    # Verificar que existe checkpoint — si no, el pipeline Parte 3 no
+    # se ejecutó para este ticket y no se puede aprobar.
+    checkpoint = pipeline.checkpointer.get(ticket_id)
+    if checkpoint is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"El ticket '{ticket_id}' no tiene un checkpoint de Parte 3. "
+                "Ejecuta el pipeline completo (Partes 1+2+3) antes de aprobar."
+            ),
+        )
+
+    # Delegar en handle_approval_response — falla con excepción si
+    # hay algún error (checkpoint corrupto, estado inválido, etc.)
+    part3_state = pipeline.handle_approval_response(
+        ticket_id=ticket_id,
+        department_id=department_id,
+        approval_response=body.model_dump(),
+    )
+
+    # 4. Persistir aprobación en DepartmentSectionDB (PostgreSQL)
     department.approval_status = body.approval_status
     department.approver = body.approver_name
-    department.approved_at = datetime.utcnow()
+    department.approved_at = datetime.now(timezone.utc)
     db.add(department)
     db.commit()
     db.refresh(department)
@@ -510,65 +558,27 @@ async def approve_ticket_department(
         ticket_id, department_id, body.approval_status, body.approver_name,
     )
 
-    # 5. Re-evaluar estado del ticket: si todos los deptos aprobaron -> terminar
-    all_sections = db.exec(
-        select(DepartmentSectionDB).where(DepartmentSectionDB.ticket_id == ticket_id)
-    ).all()
+    # ── Determinar estado del ticket ──────────────────────────────
+    # El estado final depende EXCLUSIVAMENTE del pipeline Part 3.
+    # NO se cuenta aprobaciones desde PostgreSQL como fuente de verdad
+    # para marcarlo como 'terminado'.
 
-    all_approved = all(
-        s.approval_status == "approved"
-        for s in all_sections
-        if s.approval_status is not None  # Solo considerar los que han sido evaluados
-    )
-
-    # Si hay secciones y todas las evaluadas están aprobadas, marcar completado
-    evaluated_sections = [s for s in all_sections if s.approval_status is not None]
-    pending_sections = [s for s in all_sections if s.approval_status is None]
-
-    if evaluated_sections and not pending_sections and all_approved:
-        # Todos los departamentos han aprobado -> intentar síntesis
+    if part3_state is not None and part3_state.all_departments_approved is True and part3_state.final_document is not None:
         ticket.status = "terminado"
-        ticket.part3_completed_at = datetime.utcnow()
+        ticket.final_document_path = part3_state.final_document.document_path
+        ticket.part3_completed_at = datetime.now(timezone.utc)
+        logger.info(
+            "Documento final generado para ticket %s en %s",
+            ticket_id, ticket.final_document_path,
+        )
 
-        # Intentar síntesis de documento final si está disponible Part 3
-        try:
-            from agentic_workflows_part3.graph import create_part3_pipeline
-            pipeline = create_part3_pipeline()
-            checkpoint = pipeline.checkpointer.get(ticket_id)
-            if checkpoint:
-                part3_state = pipeline.handle_approval_response(
-                    ticket_id=ticket_id,
-                    department_id=department_id,
-                    approval_response=body.model_dump(),
-                )
-                if part3_state and part3_state.final_document:
-                    ticket.final_document_path = part3_state.final_document.document_path
-                    logger.info("Documento final generado para ticket %s en %s", ticket_id, ticket.final_document_path)
-        except ImportError:
-            logger.warning("Part3 pipeline no disponible para síntesis posterior a aprobación")
-        except Exception as e:
-            logger.warning("Error en síntesis posterior a aprobación: %s", e)
-
-        db.add(ticket)
-        db.commit()
-
-        return {
-            "message": "Todos los departamentos aprobaron. Ticket completado.",
-            "ticket_id": ticket_id,
-            "status": "terminado",
-            "department": department_id,
-            "approval_status": body.approval_status,
-        }
-
-    # Si solo algunos aprobaron, actualizar estado con granularidad Part 3
-    if all_sections and all_approved:
-        ticket.status = "terminado"
-    elif body.approval_status == "rejected":
+    elif body.approval_status in {"rejected", "requested_changes"}:
         ticket.status = "needs_human_review"
-    elif body.approval_status == "requested_changes":
-        ticket.status = "needs_human_review"
-    elif evaluated_sections and pending_sections and all_approved is False:
+
+    elif part3_state is not None and part3_state.interrupted_departments:
+        # Todavía hay departamentos pendientes de aprobar
         ticket.status = "parcialmente_aprobado"
+
     else:
         ticket.status = "esperando_aprobacion"
 
@@ -576,7 +586,11 @@ async def approve_ticket_department(
     db.commit()
 
     return {
-        "message": f"Aprobación registrada para departamento '{department_id}'.",
+        "message": (
+            f"Aprobación registrada para departamento '{department_id}'."
+            if ticket.status != "terminado"
+            else "Todos los departamentos aprobaron. Ticket completado."
+        ),
         "ticket_id": ticket_id,
         "department": department_id,
         "approval_status": body.approval_status,

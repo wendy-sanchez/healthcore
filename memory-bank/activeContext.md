@@ -161,8 +161,8 @@ Archivo: `tests/test_part2_persistence.py`
 ### Part 3
 ```
 agentic_workflows_part3/test_part3.py → 13 originales + 6 regression = 19/19 PASS ✅
-tests/pipelines/test_rfp_part3_integration.py → 19/19 PASS ✅
-Total Part 3: 38 tests PASS ✅
+tests/pipelines/test_rfp_part3_integration.py → 28/28 PASS ✅ (incluye TestThreeApprovalsHTTPEndpoint)
+Total Part 3: 47 tests PASS ✅
 ```
 
 ### Full RFP Pipeline
@@ -224,7 +224,7 @@ parcialmente_aprobado → needs_revision → produciendo → terminado
 
 **Tests:**
 - 13 unit/integration en `agentic_workflows_part3/test_part3.py` ✅
-- 19 integration en `tests/pipelines/test_rfp_part3_integration.py` ✅ (incluye BRIEFING trigger + trace, restart mid-interrupt, concurrent tickets)
+- 28 integration en `tests/pipelines/test_rfp_part3_integration.py` ✅ (incluye BRIEFING trigger + trace, restart mid-interrupt, concurrent tickets, **5 tests HTTP reales vía TestClient**)
 - **Suite completa: estado actual — E2E 21/21 PASS con LLM real**
 
 ### Evidence Checklist (Alineación con Referencia) — ✅ Todo Completado
@@ -245,8 +245,9 @@ parcialmente_aprobado → needs_revision → produciendo → terminado
 - ✅ Approvers del CONTEXT (Tom Callahan/revenue, Dr. Marcus Reid/clinical, Claire Whitfield/compliance)
 - ✅ BRIEFING §7 arbitration triggers (PHI, BAA/DPA, Capacity) con fixed arbiters
 - ✅ **7 bugs de producción corregidos total** (3 originales + 4 nuevos)
-- ✅ **38 tests Part 3** (19 unit + 19 integration) + **21/21 E2E tests** pasando con LLM real
+- ✅ **47 tests Part 3** (19 unit + 28 integration) + **21/21 E2E tests** pasando con LLM real
 - ✅ **3 PDFs reales procesados** exitosamente a través del pipeline completo
+- ✅ **Tests HTTP reales via TestClient**: `TestThreeApprovalsHTTPEndpoint` verifica 3 POST secuenciales a `/rfp/tickets/{ticket_id}/approve` con pipeline real, checkpoint temporal, y sin mock del endpoint
 - ✅ **Documentación actualizada**: `agentic-workflows.md` con nuevas secciones
 
 ---

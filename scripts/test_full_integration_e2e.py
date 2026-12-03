@@ -27,6 +27,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+# Load .env for DATABASE_URL, API_KEY, etc.
+from dotenv import load_dotenv
+load_dotenv()
+
 from sqlmodel import Session, select
 
 from services.api.database import get_sql_engine

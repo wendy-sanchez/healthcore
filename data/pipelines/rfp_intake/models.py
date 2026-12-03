@@ -25,6 +25,13 @@ class TicketStatus(str, Enum):
     NEEDS_HUMAN_REVIEW = "needs_human_review"
     ERROR = "error"
 
+    # Estados de Parte 3
+    ESPERANDO_APROBACION = "esperando_aprobacion"
+    PARCIALMENTE_APROBADO = "parcialmente_aprobado"
+    ARBITRANDO = "arbitrando"
+    PRODUCIENDO = "produciendo"
+    TERMINADO = "terminado"
+
 
 class DepartmentId(str, Enum):
     REVENUE = "revenue"
