@@ -21,6 +21,27 @@ from openai import OpenAI
 
 logger = logging.getLogger(__name__)
 
+def _normalize_rfp_id(result: dict) -> None:
+    """Normaliza el campo rfp_id del resultado de clasificación.
+
+    - Si la clave no existe, se añade con None.
+    - Si el valor no es string, se fuerza a None.
+    - Si es string, se limpian espacios y se acepta tal cual (incluyendo prefijo rfp_).
+    - NO se inventan IDs.
+    """
+    raw = result.get("rfp_id")
+    if raw is None:
+        result["rfp_id"] = None
+    elif not isinstance(raw, str):
+        logger.warning("rfp_id no es string (tipo=%s), forzando a None", type(raw).__name__)
+        result["rfp_id"] = None
+    else:
+        cleaned = raw.strip()
+        result["rfp_id"] = cleaned if cleaned else None
+
+
+
+
 # ── Configuration ─────────────────────────────────────────────────────
 
 LLM_MODEL = os.getenv("RFP_CLASSIFIER_MODEL", "gpt-4o-mini")
@@ -58,6 +79,7 @@ Responde SOLO con un JSON válido con estos campos:
 - "client_country": "US" o "UK" si se puede determinar, o null
 - "program_type": "occupational_health", "corporate_wellness", "referral_network", u otro string, o null
 - "covered_population": número entero si se menciona, o null
+- "rfp_id": identificador de la RFP si aparece en el documento (ej. "RFP-2026-001", "HC-RFP-0193"), o null
 - "deadline": fecha en formato YYYY-MM-DD si se menciona, o null
 - "has_phi": true/false — true si el documento contiene nombres de pacientes, diagnósticos con nombre, números de seguro social, o cualquier Protected Health Information
 - "departments_needed": lista de departamentos de HealthCore necesarios para esta propuesta (opciones: "revenue", "clinical", "compliance") o lista vacía si no se mencionan
@@ -74,7 +96,7 @@ def classify_document(markdown_content: str) -> dict:
 
     Returns:
         Diccionario con: is_rfp, confidence, reason, client_name,
-        client_country, program_type, covered_population, deadline, has_phi,
+        client_country, program_type, covered_population, deadline, rfp_id, has_phi,
         departments_needed, extra_departments_mentioned.
     """
     if not markdown_content or len(markdown_content.strip()) < 20:
@@ -87,6 +109,7 @@ def classify_document(markdown_content: str) -> dict:
             "program_type": None,
             "covered_population": None,
             "deadline": None,
+            "rfp_id": None,
             "has_phi": False,
             "departments_needed": [],
             "extra_departments_mentioned": [],
@@ -116,6 +139,7 @@ def classify_document(markdown_content: str) -> dict:
             )
             result_text = response.choices[0].message.content or ""
             result = json.loads(result_text)
+            _normalize_rfp_id(result)
             return result
         except Exception as e:
             logger.warning("LLM falló para RFP confirmada por reglas: %s. Usando clasificación por reglas.", e)
@@ -139,6 +163,7 @@ def classify_document(markdown_content: str) -> dict:
 
         result_text = response.choices[0].message.content or ""
         result = json.loads(result_text)
+        _normalize_rfp_id(result)
 
         # Validar campos requeridos
         if "is_rfp" not in result:
@@ -194,6 +219,7 @@ def _rule_based_classification(markdown_content: str) -> dict:
                 "program_type": None,
                 "covered_population": None,
                 "deadline": None,
+                "rfp_id": None,
                 "has_phi": False,
                 "departments_needed": [],
                 "extra_departments_mentioned": [],
@@ -221,6 +247,7 @@ def _rule_based_classification(markdown_content: str) -> dict:
                 "program_type": None,
                 "covered_population": None,
                 "deadline": None,
+                "rfp_id": None,
                 "has_phi": False,
                 "departments_needed": [],
                 "extra_departments_mentioned": [],
@@ -236,6 +263,7 @@ def _rule_based_classification(markdown_content: str) -> dict:
         "program_type": None,
         "covered_population": None,
         "deadline": None,
+        "rfp_id": None,
         "has_phi": False,
         "departments_needed": [],
         "extra_departments_mentioned": [],

@@ -66,6 +66,8 @@ class ReadabilityMetrics(BaseModel):
 
 class RfpMetadata(BaseModel):
     """Metadatos extraídos del documento RFP."""
+    rfp_id: str | None = None  # Identificador de la RFP del documento original
+
     client_name: str | None = None
     client_country: str | None = None  # "US" or "UK"
     program_type: str | None = None
