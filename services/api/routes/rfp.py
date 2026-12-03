@@ -1,0 +1,511 @@
+"""Rutas HTTP para el pipeline RFP Intake.
+
+Endpoints:
+  POST /api/rfp/upload    — Sube un PDF, crea ticket, encola pipeline async
+  GET  /api/rfp/tickets   — Lista todos los tickets
+  GET  /api/rfp/tickets/{ticket_id} — Detalle de un ticket
+  POST /api/rfp/tickets/{ticket_id}/reprocess — Reintenta un ticket fallido/descartado
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field, field_validator
+
+from services.api.database import get_db
+from services.api.models_rfp import DepartmentSectionDB, RfpMetadataDB, TicketDB
+from sqlmodel import Session, select
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/rfp", tags=["rfp"])
+
+RAW_BASE = Path(__file__).resolve().parents[3] / "data" / "raw"  # data/raw/
+
+
+# ── Schemas ─────────────────────────────────────────────────────────
+
+
+class TicketListItem(BaseModel):
+    """Item de la lista de tickets."""
+    ticket_id: str
+    status: str
+    client_name: str | None = None
+    created_at: str
+    updated_at: str
+    classification_reason: str | None = None
+    error_detail: str | None = None
+
+
+class TicketsListResponse(BaseModel):
+    tickets: list[TicketListItem]
+
+
+class UploadResponse(BaseModel):
+    ticket_id: str
+    status: str = "analizando"
+    message: str = "PDF recibido. El análisis comenzará en breve."
+
+
+class DepartmentSectionResponse(BaseModel):
+    department_id: str
+    key_aspects: list[dict]
+    open_questions: list[str]
+    contains_phi: bool
+    draft_content: str | None = None
+    evaluation_results: dict | None = None
+    approval_status: str | None = None
+
+
+class TicketDetailResponse(BaseModel):
+    ticket_id: str
+    status: str
+    raw_pdf_path: str | None = None
+    classification_reason: str | None = None
+    synthesis: str | None = None
+    error_detail: str | None = None
+    created_at: str
+    updated_at: str
+    metadata: dict | None = None
+    departments: list[DepartmentSectionResponse] = []
+
+
+class ReprocessResponse(BaseModel):
+    ticket_id: str
+    status: str
+    message: str = "Reprocesamiento iniciado."
+
+
+# ── Endpoints ────────────────────────────────────────────────────────
+
+
+@router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_202_ACCEPTED)
+async def upload_rfp(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> UploadResponse:
+    """Sube un PDF de RFP, crea un ticket y encola el pipeline async.
+
+    El pipeline corre en background vía Celery. La UI debe hacer poll
+    del GET /rfp/tickets/{ticket_id} para conocer el estado final.
+    """
+    # Validar que es un PDF
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Solo se aceptan archivos PDF.",
+        )
+
+    # Leer contenido
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El archivo PDF está vacío.",
+        )
+    if len(content) > 50 * 1024 * 1024:  # 50 MB
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El archivo PDF excede el límite de 50 MB.",
+        )
+
+    # Crear ticket
+    ticket_id = str(uuid.uuid4())
+    ticket_dir = RAW_BASE / ticket_id
+    ticket_dir.mkdir(parents=True, exist_ok=True)
+
+    # Guardar PDF en data/raw/{ticket_id}/original.pdf
+    pdf_path = ticket_dir / "original.pdf"
+    pdf_path.write_bytes(content)
+
+    # Persistir ticket en PostgreSQL
+    ticket = TicketDB(
+        ticket_id=ticket_id,
+        status="analizando",
+        raw_pdf_path=str(pdf_path.resolve()),
+    )
+    db.add(ticket)
+    db.commit()
+
+    logger.info("Ticket RFP creado: %s (PDF: %s, %d bytes)", ticket_id, pdf_path, len(content))
+
+    # Encolar pipeline async (Celery)
+    try:
+        from data.pipelines.rfp_intake.tasks import process_rfp_pipeline
+        process_rfp_pipeline.delay(ticket_id=ticket_id, pdf_path=str(pdf_path.resolve()))
+        logger.info("Tarea Celery encolada para ticket %s", ticket_id)
+    except Exception as e:
+        logger.warning("No se pudo encolar tarea Celery: %s. El ticket queda pendiente.", e)
+        # No bloqueamos — el ticket existe y se puede reprocesar manualmente
+
+    return UploadResponse(ticket_id=ticket_id)
+
+
+@router.get("/tickets", response_model=TicketsListResponse)
+async def list_tickets(db: Session = Depends(get_db)) -> TicketsListResponse:
+    """Lista todos los tickets RFP."""
+    tickets = db.exec(select(TicketDB).order_by(TicketDB.created_at.desc())).all()
+
+    # Eager-load metadatos para evitar N+1
+    ticket_ids = [t.ticket_id for t in tickets]
+    metadata_rows = db.exec(
+        select(RfpMetadataDB).where(RfpMetadataDB.ticket_id.in_(ticket_ids))
+    ).all()
+    metadata_map: dict[str, RfpMetadataDB] = {m.ticket_id: m for m in metadata_rows}
+
+    items = []
+    for t in tickets:
+        client_name = None
+        if t.handoff_payload:
+            client_name = t.handoff_payload.get("rfp_metadata", {}).get("client_name")
+        if not client_name:
+            meta = metadata_map.get(t.ticket_id)
+            if meta:
+                client_name = meta.client_name
+
+        items.append(TicketListItem(
+            ticket_id=t.ticket_id,
+            status=t.status,
+            client_name=client_name,
+            created_at=t.created_at.isoformat() if t.created_at else "",
+            updated_at=t.updated_at.isoformat() if t.updated_at else "",
+            classification_reason=t.classification_reason,
+            error_detail=t.error_detail,
+        ))
+
+    return TicketsListResponse(tickets=items)
+
+
+@router.get("/tickets/{ticket_id}", response_model=TicketDetailResponse)
+async def get_ticket(ticket_id: str, db: Session = Depends(get_db)) -> TicketDetailResponse:
+    """Obtiene el detalle completo de un ticket RFP."""
+    ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    # Obtener metadata
+    meta = db.exec(
+        select(RfpMetadataDB).where(RfpMetadataDB.ticket_id == ticket_id)
+    ).first()
+
+    # Obtener department sections
+    dept_sections = db.exec(
+        select(DepartmentSectionDB).where(DepartmentSectionDB.ticket_id == ticket_id)
+    ).all()
+
+    departments = [
+        DepartmentSectionResponse(
+            department_id=ds.department_id,
+            key_aspects=ds.key_aspects or [],
+            open_questions=ds.open_questions or [],
+            contains_phi=ds.contains_phi,
+            draft_content=ds.draft_content,
+            evaluation_results=ds.evaluation_results,
+            approval_status=ds.approval_status,
+        )
+        for ds in dept_sections
+    ]
+
+    # Transformar metadata plana a formato anidado que espera la UI
+    metadata_response = None
+    if meta:
+        metadata_response = {
+            "client_name": meta.client_name,
+            "client_country": meta.client_country,
+            "program_type": meta.program_type,
+            "covered_population": meta.covered_population,
+            "deadline": meta.deadline,
+            "budget_range": meta.budget_range,
+            "currency": meta.currency,
+            "departments_needed": meta.departments_needed or [],
+            "extra_departments_mentioned": meta.extra_departments_mentioned or [],
+            "readability": {
+                "flesch_reading_ease": meta.readability_fre_score,
+                "flesch_kincaid_grade": meta.readability_fk_score,
+                "gunning_fog": meta.readability_gf_score,
+                "coleman_liau_index": meta.readability_cl_score,
+                "automated_readability_index": meta.readability_ari_score,
+                "word_count": meta.word_count or 0,
+            } if any([meta.readability_fk_score is not None,
+                       meta.readability_gf_score is not None,
+                       meta.readability_fre_score is not None,
+                       meta.word_count is not None]) else None,
+            "word_count": meta.word_count,
+            "estimated_complexity": meta.estimated_complexity,
+            "has_phi": meta.has_phi,
+        }
+
+    return TicketDetailResponse(
+        ticket_id=ticket.ticket_id,
+        status=ticket.status,
+        raw_pdf_path=ticket.raw_pdf_path,
+        classification_reason=ticket.classification_reason,
+        synthesis=ticket.synthesis,
+        error_detail=ticket.error_detail,
+        created_at=ticket.created_at.isoformat() if ticket.created_at else "",
+        updated_at=ticket.updated_at.isoformat() if ticket.updated_at else "",
+        metadata=metadata_response,
+        departments=departments,
+    )
+
+
+@router.post("/tickets/{ticket_id}/reprocess", response_model=ReprocessResponse)
+async def reprocess_ticket(ticket_id: str, db: Session = Depends(get_db)) -> ReprocessResponse:
+    """Reintenta un ticket fallido o reabre un ticket descartado.
+
+    Resetea el estado a 'analizando' y encola una nueva tarea Celery.
+    """
+    ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    if ticket.status not in ("error", "descartado"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"El ticket está en estado '{ticket.status}'. Solo se pueden reprocesar tickets en 'error' o 'descartado'.",
+        )
+
+    # Resetear estado y limpiar datos de síntesis previa
+    ticket.status = "analizando"
+    ticket.error_detail = None
+    ticket.classification_reason = None
+    ticket.handoff_payload = None
+    db.add(ticket)
+    db.commit()
+
+    # Eliminar metadatos previos para que se regeneren limpios
+    old_meta = db.exec(
+        select(RfpMetadataDB).where(RfpMetadataDB.ticket_id == ticket_id)
+    ).all()
+    for m in old_meta:
+        db.delete(m)
+
+    # Eliminar department sections previas (incluye draft, evaluation, approval)
+    old_sections = db.exec(
+        select(DepartmentSectionDB).where(DepartmentSectionDB.ticket_id == ticket_id)
+    ).all()
+    for s in old_sections:
+        db.delete(s)
+
+    db.commit()
+
+    logger.info("Ticket %s reabierto para reprocesamiento", ticket_id)
+
+    # Encolar pipeline
+    try:
+        from data.pipelines.rfp_intake.tasks import process_rfp_pipeline
+        process_rfp_pipeline.delay(ticket_id=ticket_id, pdf_path=ticket.raw_pdf_path)
+        logger.info("Tarea Celery encolada para reprocesamiento de ticket %s", ticket_id)
+    except Exception as e:
+        logger.warning("No se pudo encolar reprocesamiento: %s", e)
+
+    return ReprocessResponse(
+        ticket_id=ticket_id,
+        status="analizando",
+        message="Reprocesamiento iniciado. Consulta GET /rfp/tickets/{ticket_id} para ver el progreso.",
+    )
+
+
+# ── Part 3 Endpoints: Approvals ─────────────────────────────────────
+
+
+class ApproveRequest(BaseModel):
+    approval_status: str = Field(..., description="approved | rejected | requested_changes")
+    approver_name: str
+    approver_email: str
+    rejection_reason: str | None = None
+    requested_changes: list[str] | None = None
+
+    @field_validator("requested_changes")
+    @classmethod
+    def validate_requested_changes(cls, v, info):
+        if info.data.get("approval_status") == "requested_changes" and not v:
+            raise ValueError("requested_changes is required when approval_status is requested_changes")
+        return v
+
+
+class ApprovalRecord(BaseModel):
+    ticket_id: str
+    department_id: str
+    approval_status: str
+    approver_name: str
+    approved_at: str
+
+
+class ApprovalsListResponse(BaseModel):
+    ticket_id: str
+    approvals: list[ApprovalRecord] = []
+
+
+@router.post("/tickets/{ticket_id}/approve", status_code=status.HTTP_200_OK)
+async def approve_ticket_department(
+    ticket_id: str,
+    department_id: str,
+    body: ApproveRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Registra una aprobación/rechazo de un departamento del pipeline Parte 3.
+
+    Valida que el ticket exista, que esté en estado 'esperando_aprobacion',
+    persiste la respuesta en PostgreSQL, delega en el pipeline Part3 para
+    llevar el checkpoint y determinar si todos los departamentos aprobaron,
+    y solo entonces sintetiza el documento final y marca el ticket 'terminado'.
+    """
+    # 1. Validar ticket
+    ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    valid_states = {"esperando_aprobacion", "parcialmente_aprobado", "needs_human_review"}
+    if ticket.status not in valid_states:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"El ticket está en estado '{ticket.status}'. "
+                f"Solo se aceptan aprobaciones en estados: "
+                f"{', '.join(sorted(valid_states))}."
+            ),
+        )
+
+    # 2. Validar department_id exists
+    department = db.exec(
+        select(DepartmentSectionDB).where(
+            DepartmentSectionDB.ticket_id == ticket_id,
+            DepartmentSectionDB.department_id == department_id,
+        )
+    ).first()
+    if not department:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Departamento '{department_id}' no encontrado para este ticket",
+        )
+
+    # 3. Validar approval_status
+    valid_statuses = {"approved", "rejected", "requested_changes"}
+    if body.approval_status not in valid_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"approval_status debe ser uno de: {', '.join(sorted(valid_statuses))}",
+        )
+
+    # ── Delegar en el pipeline Part3 ──────────────────────────────
+    # El pipeline maneja el checkpoint scoped al ticket, registra la
+    # aprobación, verifica si todas las aprobaciones están completas
+    # y solo entonces genera el documento final.
+    checkpoint_dir = Path("/workspaces/healthcore/data/checkpoints")
+    checkpoint_db_path = str(checkpoint_dir / f"{ticket_id}.db")
+
+    # ── Delegar en el pipeline Part3 (obligatorio) ─────────────────
+    # El pipeline maneja el checkpoint scoped al ticket, registra la
+    # aprobación, verifica si todas las aprobaciones están completas
+    # y solo entonces genera el documento final.
+    # Sin el pipeline no se puede completar la aprobación.
+    from agentic_workflows_part3.graph import create_part3_pipeline
+
+    pipeline = create_part3_pipeline(checkpoint_db_path=checkpoint_db_path)
+
+    # Verificar que existe checkpoint — si no, el pipeline Parte 3 no
+    # se ejecutó para este ticket y no se puede aprobar.
+    checkpoint = pipeline.checkpointer.get(ticket_id)
+    if checkpoint is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"El ticket '{ticket_id}' no tiene un checkpoint de Parte 3. "
+                "Ejecuta el pipeline completo (Partes 1+2+3) antes de aprobar."
+            ),
+        )
+
+    # Delegar en handle_approval_response — falla con excepción si
+    # hay algún error (checkpoint corrupto, estado inválido, etc.)
+    part3_state = pipeline.handle_approval_response(
+        ticket_id=ticket_id,
+        department_id=department_id,
+        approval_response=body.model_dump(),
+    )
+
+    # 4. Persistir aprobación en DepartmentSectionDB (PostgreSQL)
+    department.approval_status = body.approval_status
+    department.approver = body.approver_name
+    department.approved_at = datetime.now(timezone.utc)
+    db.add(department)
+    db.commit()
+    db.refresh(department)
+
+    logger.info(
+        "Aprobación registrada: ticket=%s dept=%s status=%s approver=%s",
+        ticket_id, department_id, body.approval_status, body.approver_name,
+    )
+
+    # ── Determinar estado del ticket ──────────────────────────────
+    # El estado final depende EXCLUSIVAMENTE del pipeline Part 3.
+    # NO se cuenta aprobaciones desde PostgreSQL como fuente de verdad
+    # para marcarlo como 'terminado'.
+
+    if part3_state is not None and part3_state.all_departments_approved is True and part3_state.final_document is not None:
+        ticket.status = "terminado"
+        ticket.final_document_path = part3_state.final_document.document_path
+        ticket.part3_completed_at = datetime.now(timezone.utc)
+        logger.info(
+            "Documento final generado para ticket %s en %s",
+            ticket_id, ticket.final_document_path,
+        )
+
+    elif body.approval_status in {"rejected", "requested_changes"}:
+        ticket.status = "needs_human_review"
+
+    elif part3_state is not None and part3_state.interrupted_departments:
+        # Todavía hay departamentos pendientes de aprobar
+        ticket.status = "parcialmente_aprobado"
+
+    else:
+        ticket.status = "esperando_aprobacion"
+
+    db.add(ticket)
+    db.commit()
+
+    return {
+        "message": (
+            f"Aprobación registrada para departamento '{department_id}'."
+            if ticket.status != "terminado"
+            else "Todos los departamentos aprobaron. Ticket completado."
+        ),
+        "ticket_id": ticket_id,
+        "department": department_id,
+        "approval_status": body.approval_status,
+        "ticket_status": ticket.status,
+    }
+
+
+@router.get("/tickets/{ticket_id}/approvals", response_model=ApprovalsListResponse)
+async def get_ticket_approvals(
+    ticket_id: str,
+    db: Session = Depends(get_db),
+) -> ApprovalsListResponse:
+    """Obtiene el historial de aprobaciones de todos los departamentos de un ticket."""
+    ticket = db.exec(select(TicketDB).where(TicketDB.ticket_id == ticket_id)).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    sections = db.exec(
+        select(DepartmentSectionDB).where(DepartmentSectionDB.ticket_id == ticket_id)
+    ).all()
+
+    approvals = [
+        ApprovalRecord(
+            ticket_id=s.ticket_id,
+            department_id=s.department_id,
+            approval_status=s.approval_status or "pending",
+            approver_name=s.approver or "",
+            approved_at=s.approved_at.isoformat() if s.approved_at else "",
+        )
+        for s in sections
+    ]
+
+    return ApprovalsListResponse(ticket_id=ticket_id, approvals=approvals)
