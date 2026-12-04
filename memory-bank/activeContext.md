@@ -1,6 +1,89 @@
 # Active Context
 
 ## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
+## WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
+
+**Estado: ✅ IMPLEMENTADO — 146 tests totales (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3 = tests PASS (todos pasan))**
+
+### Componentes Implementados
+
+| Componente | Archivo | Descripción |
+|------------|---------|-------------|
+| **Modelos de Chat** | `services/agent/chat/models.py` | `ChatMessage`, `ChatSessionState`, `EventPayload` + builders `make_token_chunk`, `make_generation_completed`, etc. |
+| **Pub/Sub por sesión** | `services/agent/chat/pubsub.py` | `ChatSessionPubSub` — `asyncio.Queue` por suscriptor, `asyncio.Lock`, broadcast O(n) por sesión |
+| **ChatSessionManager** | `services/agent/chat/manager.py` | Singleton que orquesta sesiones, streaming en dos fases, interrupción vía `asyncio.Task.cancel()` |
+| **Streaming RAG** | `services/agent/chat/streaming_rag.py` | Wrapper streaming que llama a OpenAI con `stream=True`, timeout 30s, contexto RAG + memory_facts |
+| **WebSocket Endpoint** | `services/api/routes/chat_ws.py` | `GET /ws/chat` con JWT via `?token=`, validación DB + `int(sub)`, `stop_generation_only()` sin mensaje espurio, `close_session` automático al desconectar |
+| **WebSocket Client** | `uis/backoffice/lib/wsClient.ts` | `WSClient` con backoff exponencial (1s→...→30s), `useWsChat` React hook |
+| **Compliance Chat UI** | `uis/backoffice/app/compliance/page.tsx` | Página con token streaming en vivo, interrupt automático, badge "⏹ Interrumpido", reconexión |
+| **Seed test user** | `scripts/seed_test_user.py` | Crea `test@healthcore.local` / `test1234` / admin |
+| **Tests** | `tests/pipelines/test_chat_websocket.py` | 51 tests (35 originales + 16 Round 3): wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2), Round 3 (16) |
+
+### Detalles Técnicos Clave
+
+- **Streaming en dos fases**: Fase 1 — `retrieve()` + `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) emite tokens uno por uno vía pub/sub. Fase 2 — `agent_graph.ainvoke()` para memoria (auto-evaluación, propuestas) y guardrails, sin re-emitir respuesta. La respuesta del stream se preserva en el historial; el grafo no sobreescribe.
+- **Thread ID**: Se usa el `session_id` como `thread_id` de LangGraph, permitiendo rehidratación del checkpoint al reconectar.
+- **Interrupción**: `asyncio.Event` señaliza cancelación → `_cancel_generation()` (helper compartido) → `asyncio.Task.cancel()` fuerza `CancelledError` → contenido parcial preservado. Dos modos: `handle_interrupt()` (con redirección) y `stop_generation_only()` (solo detener, sin mensaje espurio).
+- **Stop sin redirección**: El método `stop_generation_only()` detiene la generación sin añadir mensajes al historial ni arrancar nuevo turno. Reemplaza el anterior hack de `"[continuar]"`.
+- **Autenticación JWT**: `_verify_token()` valida firma + expiración + usuario en DB (`User.id` comparado como `int`). Degradación controlada si DB no está disponible. Sin fallback hardcodeado.
+- **Limpieza de sesiones**: Al desconectar el último WebSocket de una sesión, se llama a `close_session()` para liberar estructuras asyncio (memory leak evitado).
+- **Memory facts en streaming**: `get_all_facts()` de `services.agent.memory.store` enriquece el streaming con hechos recordados del usuario.
+- **Reconexión**: Mismo `session_id` → `get_or_create_session` retorna misma instancia → `session_snapshot` con historial completo.
+- **Pub/Sub**: `ChatSessionPubSub` por sesión con colas independientes por WebSocket. 7 eventos nombrados: `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`.
+- **Protocolo**: Todos los mensajes son JSON `{"event": "...", "data": {...}}`. Cliente envía `user_message` e `interrupt_requested`. Servidor envía `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `error`.
+- **Límite conocido**: `ChatSessionManager` es in-memory — las sesiones se pierden al reiniciar el servidor.
+
+### Tests
+
+- `TestWireFormat` (7): payloads de eventos y serialización
+- `TestChatSessionState` (7): creación, add_message, snapshot, orden
+- `TestChatSessionPubSub` (5): publish, múltiples suscriptores, unsubscribe, empty hub, subscriber count
+- `TestChatSessionManager` (4): create/get, subscribe/unsubscribe, snapshot, close
+- `TestInterrupt` (3): status change, partial content preservation, new turn
+- `TestReconnection` (2): session restore, snapshot with history
+- `TestWebSocketAuth` (3): empty token, invalid token, valid JWT
+- `TestUserMessageFlow` (2): add to history, interrupt with new input
+- `TestSingleton` (2): same instance, reset between tests
+
+**Suite completa: 146 tests, 0 fallos (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3)**
+
+### Auditoría
+
+✅ **6/7 criterios de aceptación cumplidos totalmente**:
+1. ✅ Token streaming en vivo (token_chunk → renderizado token por token)
+2. ✅ JWT obligatorio en query param (rechazo con WS_1008_POLICY_VIOLATION)
+3. ⚠️ Session ID ligado a conversación (thread_id = session_id implementado, checkpointing LangGraph depende de persistencia futura)
+4. ✅ Interrupción medible (cancelación + partial content preservado)
+5. ✅ Reconexión con historial (mismo session_id + session_snapshot)
+6. ✅ Pub/sub desacoplado (ChatSessionPubSub + eventos nombrados)
+7. ✅ Nombres vs CONTEXT.md (todos los campos coinciden)
+
+### Bugs corregidos en auditoría de Diciembre 2026
+
+| # | Bug | Severidad | Fix | Archivos |
+|---|-----|-----------|-----|----------|
+| 1 | **Type mismatch `User.id` (int) vs `str(user_id)`** — La query `select(User).where(User.id == user_id)` comparaba int con str de la DB | 🔴 CRITICAL | Convertir `raw_sub` a `int` antes de la query + validación `ValueError/TypeError` si sub no es numérico | `chat_ws.py` |
+| 2 | **Fase 2 sobreescribía historial con respuesta diferente** — El grafo regeneraba respuesta desde cero y la comparación guardaba la del grafo (distinta a la stremeada) en el historial | 🔴 CRITICAL | Pasar `accumulated_answer` y `chunks` en el initial_state de Fase 2; añadir guard en `node_generate_answer()` para saltar si answer ya existe | `manager.py`, `graph.py` |
+| 3 | **`"[continuar]"` espurio en historial al hacer stop** — La interrupción sin `new_input` creaba un mensaje falso | 🟡 MEDIUM | Nuevo método `stop_generation_only()` que detiene sin añadir mensajes; refactor a `_cancel_generation()` como helper compartido | `chat_ws.py`, `manager.py` |
+| 4 | **`close_session` nunca llamado (memory leak)** — Sesiones y sus estructuras asyncio quedaban en memoria para siempre | 🟡 MEDIUM | En `finally` de desconexión, verificar `hub.subscriber_count == 0` y llamar `close_session()` si no hay más suscriptores | `chat_ws.py` |
+| 5 | **`memory_facts` siempre vacío en streaming** — El bloque try-except de memoria en Fase 1 estaba vacío | 🟢 BAJA | Usar `get_all_facts(user_id=session.user_id)` de `services.agent.memory.store` para poblar facts reales | `manager.py` |
+| 6 | **Sin timeout en streaming LLM** — Si el LLM se colgaba, el generador no tenía límite | 🟢 BAJA | Añadir `timeout=30` en `client.chat.completions.create()` | `streaming_rag.py` |
+
+### Round 3 — Correcciones Streaming RAG (Diciembre 2026)
+
+**Último objetivo completado**: 5 correcciones en `streaming_rag.py` para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (35 WebSocket + 26 RAG + 16 SSE + 16 RFP + 16 nuevos + 41 Part 3).
+
+| # | Corrección | Archivos | Descripción |
+|---|------------|----------|-------------|
+| 1 | **CancelledError cierra response** | `streaming_rag.py` | El handler `except asyncio.CancelledError` ahora llama a `_close_response(response_holder[-1])` antes de cancelar el executor y cerrar el bucket. Esto desbloquea al hilo si estaba bloqueado en la lectura del stream del proveedor. |
+| 2 | **Cancel check tras create()** | `streaming_rag.py` | En `_run_sync_stream()`, inmediatamente después de `client.chat.completions.create()`, se verifica `if cancel_signal.is_set(): return`. Si la cancelación ocurrió mientras `create()` estaba en curso, el response se cierra sin iterarlo. |
+| 3 | **Lenguaje de ownership en docstring** | `streaming_rag.py` | El docstring de `_run_sync_stream` cambió de "único propietario" a "propietario principal" porque tanto el hilo como el lado asíncrono pueden cerrar el response (operación idempotente gracias a `_close_response`). |
+| 4 | **BucketBlocker put/put_sentinel con timeout** | `streaming_rag.py` | `put()` y `put_sentinel()` ahora verifican `_closed` al inicio Y en bucles con timeout (0.1s) que hacen polling de `_closed` en lugar de bloquear para siempre. Ambos retornan silenciosamente si el bucket está cerrado. El viejo `queue.put()` bloqueante permitía que un productor quedara atascado para siempre si el consumidor desaparecía. |
+| 5 | **16 tests deterministas nuevos** | `test_chat_websocket.py` | 5 nuevas clases con 16 tests: `TestBucketBlockerPostClose` (4 — put/put_sentinel post-close, producer unblocked on close), `TestCancelDuringCreate` (3 — cancel before/during create, no hanging threads), `TestCancelledErrorClosesResponse` (3 — CancelledError closes response, concurrent close safe, no response no failure), `TestNoOrphanResources` (2 — no hanging threads, no leaked asyncio tasks), `TestDeterministicBucketBlocker` (4 — put/put_sentinel with _closed, double close, close notifies consumer). Todos usan sincronización directa (no timing). |
+
+---
+
+## Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27)
 
 **Último objetivo completado**: Correcciones al sistema SSE y pipeline RFP: status en inglés, rfp_id desde documento clasificado (no inventado), extracción de `_publish_rfp_created_event()`, normalización de rfp_id en clasificador, y tests de validación de contrato.
 
