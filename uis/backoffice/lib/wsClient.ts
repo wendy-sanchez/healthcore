@@ -48,6 +48,8 @@ export interface WsClientOptions {
   onInterrupted?: (messageId: string) => void;
   /** Callback con el snapshot del historial al conectar/reconectar */
   onSnapshot?: (messages: WsChatMessage[]) => void;
+  /** Callback cuando el contenido de un mensaje se actualiza (reemplaza no append) */
+  onMessageUpdated?: (messageId: string, content: string, status: string) => void;
   /** Callback cuando ocurre un error */
   onError?: (message: string) => void;
   /** Callback cuando el estado de la conexión cambia */
@@ -173,6 +175,9 @@ export class WSClient {
         case "generation_interrupted":
           this.options.onInterrupted?.(data.message_id);
           break;
+        case "message_updated":
+          this.options.onMessageUpdated?.(data.message_id, data.content, data.status);
+          break;
         case "session_snapshot":
           if (data.messages) {
             this.options.onSnapshot?.(data.messages);
@@ -225,6 +230,7 @@ export interface UseWsChatOptions {
   onToken?: (token: string, sequence: number, messageId: string) => void;
   onCompleted?: (messageId: string) => void;
   onInterrupted?: (messageId: string) => void;
+  onMessageUpdated?: (messageId: string, content: string, status: string) => void;
   onSnapshot?: (messages: WsChatMessage[]) => void;
   onError?: (message: string) => void;
 }
@@ -244,6 +250,7 @@ export function useWsChat(options: UseWsChatOptions): UseWsChatReturn {
     onToken,
     onCompleted,
     onInterrupted,
+    onMessageUpdated,
     onSnapshot,
     onError,
   } = options;
@@ -261,6 +268,7 @@ export function useWsChat(options: UseWsChatOptions): UseWsChatReturn {
       onToken,
       onCompleted,
       onInterrupted,
+      onMessageUpdated,
       onSnapshot,
       onError,
       onStatusChange: (c) => setConnected(c),
@@ -268,7 +276,7 @@ export function useWsChat(options: UseWsChatOptions): UseWsChatReturn {
 
     clientRef.current = client;
     client.connect();
-  }, [sessionId, onToken, onCompleted, onInterrupted, onSnapshot, onError]);
+  }, [sessionId, onToken, onCompleted, onInterrupted, onMessageUpdated, onSnapshot, onError]);
 
   const disconnect = useCallback(() => {
     clientRef.current?.disconnect();

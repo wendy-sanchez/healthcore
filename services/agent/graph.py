@@ -381,7 +381,7 @@ def node_generate_answer(state: AgentState) -> dict[str, Any]:
             "answer": (
                 "No encontré información relevante en la base de conocimiento "
                 "para responder tu pregunta. Intenta reformularla o contacta a "
-                "tu coordinador de pacientes."
+                "tu equipo de compliance."
             ),
             "routing_log": ["generate_answer → END (sin contexto, modo seguro)"],
             "trace_events": [_make_trace_event("generate_answer", "fallback", {"reason": "empty_context"})],
@@ -459,7 +459,7 @@ def node_respond_no_info(state: AgentState) -> dict[str, Any]:
             "No tengo información suficiente en la base de conocimiento "
             "para responder esta pregunta. "
             "Si necesitas ayuda con políticas de HealthCore, "
-            "intenta reformular tu pregunta o contacta a tu coordinador de pacientes."
+            "intenta reformular tu pregunta o contacta a tu equipo de compliance."
         ),
         "routing_log": ["respond_no_info → END (sin información disponible)"],
         "trace_events": [_make_trace_event("respond_no_info", "ok")],
@@ -1357,7 +1357,7 @@ async def run_agent(question: str, run_id: str | None = None) -> AgentState:
         "configurable": {"thread_id": run_id},
     }
 
-    logger.info("Ejecutando agente (run_id=%s): '%s'", run_id, question[:100])
+    logger.info("Ejecutando agente (run_id=%s): %d caracteres", run_id, len(question))
 
     # Invocar el grafo compilado — ainvoke permite nodos async
     final_state: AgentState = await agent_graph.ainvoke(initial_state, config=config)

@@ -3,7 +3,7 @@
 ## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
 ## WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 
-**Estado: ✅ IMPLEMENTADO — 468/468 tests totales (35 WebSocket + 16/16 tests SSE + 16/16 tests RFP = 67 tests PASS (todos pasan))**
+**Estado: ✅ IMPLEMENTADO — 146 tests totales (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3 = tests PASS (todos pasan))**
 
 ### Componentes Implementados
 
@@ -17,7 +17,7 @@
 | **WebSocket Client** | `uis/backoffice/lib/wsClient.ts` | `WSClient` con backoff exponencial (1s→...→30s), `useWsChat` React hook |
 | **Compliance Chat UI** | `uis/backoffice/app/compliance/page.tsx` | Página con token streaming en vivo, interrupt automático, badge "⏹ Interrumpido", reconexión |
 | **Seed test user** | `scripts/seed_test_user.py` | Crea `test@healthcore.local` / `test1234` / admin |
-| **Tests** | `tests/pipelines/test_chat_websocket.py` | 35 tests: wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2) |
+| **Tests** | `tests/pipelines/test_chat_websocket.py` | 51 tests (35 originales + 16 Round 3): wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2), Round 3 (16) |
 
 ### Detalles Técnicos Clave
 
@@ -45,7 +45,7 @@
 - `TestUserMessageFlow` (2): add to history, interrupt with new input
 - `TestSingleton` (2): same instance, reset between tests
 
-**Suite completa: 468 tests, 0 fallos**
+**Suite completa: 146 tests, 0 fallos (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3)**
 
 ### Auditoría
 
@@ -68,6 +68,18 @@
 | 4 | **`close_session` nunca llamado (memory leak)** — Sesiones y sus estructuras asyncio quedaban en memoria para siempre | 🟡 MEDIUM | En `finally` de desconexión, verificar `hub.subscriber_count == 0` y llamar `close_session()` si no hay más suscriptores | `chat_ws.py` |
 | 5 | **`memory_facts` siempre vacío en streaming** — El bloque try-except de memoria en Fase 1 estaba vacío | 🟢 BAJA | Usar `get_all_facts(user_id=session.user_id)` de `services.agent.memory.store` para poblar facts reales | `manager.py` |
 | 6 | **Sin timeout en streaming LLM** — Si el LLM se colgaba, el generador no tenía límite | 🟢 BAJA | Añadir `timeout=30` en `client.chat.completions.create()` | `streaming_rag.py` |
+
+### Round 3 — Correcciones Streaming RAG (Diciembre 2026)
+
+**Último objetivo completado**: 5 correcciones en `streaming_rag.py` para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (35 WebSocket + 26 RAG + 16 SSE + 16 RFP + 16 nuevos + 41 Part 3).
+
+| # | Corrección | Archivos | Descripción |
+|---|------------|----------|-------------|
+| 1 | **CancelledError cierra response** | `streaming_rag.py` | El handler `except asyncio.CancelledError` ahora llama a `_close_response(response_holder[-1])` antes de cancelar el executor y cerrar el bucket. Esto desbloquea al hilo si estaba bloqueado en la lectura del stream del proveedor. |
+| 2 | **Cancel check tras create()** | `streaming_rag.py` | En `_run_sync_stream()`, inmediatamente después de `client.chat.completions.create()`, se verifica `if cancel_signal.is_set(): return`. Si la cancelación ocurrió mientras `create()` estaba en curso, el response se cierra sin iterarlo. |
+| 3 | **Lenguaje de ownership en docstring** | `streaming_rag.py` | El docstring de `_run_sync_stream` cambió de "único propietario" a "propietario principal" porque tanto el hilo como el lado asíncrono pueden cerrar el response (operación idempotente gracias a `_close_response`). |
+| 4 | **BucketBlocker put/put_sentinel con timeout** | `streaming_rag.py` | `put()` y `put_sentinel()` ahora verifican `_closed` al inicio Y en bucles con timeout (0.1s) que hacen polling de `_closed` en lugar de bloquear para siempre. Ambos retornan silenciosamente si el bucket está cerrado. El viejo `queue.put()` bloqueante permitía que un productor quedara atascado para siempre si el consumidor desaparecía. |
+| 5 | **16 tests deterministas nuevos** | `test_chat_websocket.py` | 5 nuevas clases con 16 tests: `TestBucketBlockerPostClose` (4 — put/put_sentinel post-close, producer unblocked on close), `TestCancelDuringCreate` (3 — cancel before/during create, no hanging threads), `TestCancelledErrorClosesResponse` (3 — CancelledError closes response, concurrent close safe, no response no failure), `TestNoOrphanResources` (2 — no hanging threads, no leaked asyncio tasks), `TestDeterministicBucketBlocker` (4 — put/put_sentinel with _closed, double close, close notifies consumer). Todos usan sincronización directa (no timing). |
 
 ---
 

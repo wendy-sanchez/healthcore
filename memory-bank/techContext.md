@@ -58,10 +58,38 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - **Cleanup automático**: Al desconectar, si `hub.subscriber_count == 0` → `close_session()` (previene memory leak).
 - **Stop sin mensaje espurio**: `stop_generation_only()` reemplaza el anterior hack de `"[continuar]"`.
 - **Frontend**: `uis/backoffice/lib/wsClient.ts` — `WSClient` con backoff exponencial 1s→2s→...→30s. `useWsChat` React hook. Página en `uis/backoffice/app/compliance/page.tsx`.
-- **Tests**: `tests/pipelines/test_chat_websocket.py` — 35 tests. Suite completa: 468 tests, 0 fallos.
+- **Tests**: `tests/pipelines/test_chat_websocket.py` — 51 tests (35 originales + 16 Round 3). Suite completa: 146 tests, 0 fallos.
 - **Archivos de streaming**: `services/agent/chat/streaming_rag.py` (creado), `services/agent/chat/manager.py` (modificado), `services/api/routes/chat_ws.py` (modificado), `services/agent/graph.py` (modificado).
 - **6 bugs corregidos**: type mismatch auth (🔴), answer overwrite (🔴), spurious message en stop (🟡), memory leak (🟡), `memory_facts` vacío (🟢), LLM timeout ausente (🟢).
 - **Límite conocido**: Sesiones in-memory (se pierden al reiniciar el servidor).
+
+#### Round 3 — Streaming RAG, BucketBlocker y Cancelación (Diciembre 2026)
+
+**5 correcciones en `streaming_rag.py`** para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (35 WS + 26 RAG + 16 SSE + 16 RFP + 16 nuevos + 41 Part 3).
+
+**Arquitectura de cancelación**:
+- Dos niveles: `asyncio.Event` (público) → watcher task (`_watch_cancel`) → `threading.Event` para el hilo.
+- Watcher también cierra `response` del proveedor para desbloquear al hilo si está bloqueado en lectura.
+- `CancelledError` handler ahora cierra response (`_close_response`) antes de limpiar executor y bucket.
+
+**_BucketBlocker** (`_BucketBlocker`):
+- Cola `queue.Queue` thread-safe con señalización vía `loop.call_soon_threadsafe` + `asyncio.Event`.
+- Patrón `double-check` en `async_get()`: limpia notifier al inicio → get_nowait() → si vacío, reconfirma → solo entonces `wait()`.
+- `put()` y `put_sentinel()`: verifican `_closed` al inicio y en bucles con timeout (0.1s) haciendo polling de `_closed_event` en lugar de bloqueo infinito. Si el bucket está cerrado, retornan silenciosamente.
+- `close()`: setea `_closed` y `_closed_event`, despierta al consumidor, vacía elementos pendientes.
+
+**_run_sync_stream** (se ejecuta en `run_in_executor`):
+- Verifica `cancel_signal.is_set()` antes de `create()`, inmediatamente después de `create()`, y en cada iteración del stream.
+- Si se cancela tras `create()`, el response se cierra en `finally` sin iterarlo.
+- El `finally` cierra response ANTES de `put_sentinel()`.
+- `_close_response()`: idempotente, segura para múltiples llamadas.
+
+**Tests nuevos** (16 en 5 clases):
+- `TestBucketBlockerPostClose` (4): put/put_sentinel post-close, producer unblocked on close full queue.
+- `TestCancelDuringCreate` (3): cancel before/during create, no hanging threads.
+- `TestCancelledErrorClosesResponse` (3): CancelledError closes response, concurrent close safe, no response no failure.
+- `TestNoOrphanResources` (2): no hanging threads, no leaked asyncio tasks.
+- `TestDeterministicBucketBlocker` (4): put/put_sentinel with _closed, double close, close notifies consumer.
 
 ### Notificaciones SSE en Tiempo Real (2026-11-27)
 - **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.

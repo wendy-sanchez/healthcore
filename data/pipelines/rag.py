@@ -65,6 +65,26 @@ def _get_gen_client() -> OpenAI:
     return _gen_client
 
 
+def get_generation_client() -> OpenAI:
+    """Public accessor for the lazy-init generation LLM client.
+
+    Returns the same OpenAI client used by the RAG pipeline
+    (_get_gen_client()), configured with API_KEY and
+    HOST + "/v1" from the environment.
+
+    Raises:
+        RuntimeError: If API_KEY or HOST are not set.
+
+    Usage:
+        from data.pipelines.rag import get_generation_client
+        client = get_generation_client()
+        response = client.chat.completions.create(
+            model=GENERATION_MODEL, messages=[...], stream=True
+        )
+    """
+    return _get_gen_client()
+
+
 # ── Qdrant client ────────────────────────────────────────────────────
 _qdrant_client: Any | None = None
 

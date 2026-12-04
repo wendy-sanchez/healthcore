@@ -1,6 +1,6 @@
 """Modelos Pydantic para el chat en tiempo real del Compliance Assistant.
 
-Sigue el BRIEFING de CONTEXT.md § "HealthCore: Sistemas en Tiempo Real (Parte 2)":
+Define las estructuras de datos del protocolo WebSocket:
   - ChatSession → session_id, agent_id, user_id, status, messages
   - Eventos: token_chunk, generation_completed, generation_interrupted,
     session_snapshot, user_message, interrupt_requested, error
@@ -129,6 +129,31 @@ def make_generation_completed(session_id: str, message_id: str) -> EventPayload:
         data={
             "session_id": session_id,
             "message_id": message_id,
+        },
+    )
+
+
+def make_message_updated(
+    session_id: str,
+    message_id: str,
+    content: str,
+    status: str = "completed",
+) -> EventPayload:
+    """Construye un evento message_updated para sustituir el contenido.
+
+    A diferencia de token_chunk (que APPENDEA), este evento indica al
+    frontend que debe REEMPLAZAR el contenido completo del mensaje.
+
+    Útil cuando los guardrails de salida modifican la respuesta después
+    de generada, para que el historial refleje la versión validada.
+    """
+    return EventPayload(
+        event="message_updated",
+        data={
+            "session_id": session_id,
+            "message_id": message_id,
+            "content": content,
+            "status": status,
         },
     )
 

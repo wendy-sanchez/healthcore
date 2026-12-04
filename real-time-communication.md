@@ -1,10 +1,12 @@
 # HealthCore: Sistemas en Tiempo Real
 
-> **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
-> **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
+Comunicación en tiempo real implementado para HealthCore mediante 2 fases: Notificaciones SSE y Websocket.
 
 ---
-## Notificaciones SSE - Parte 1 
+## Notificaciones SSE
+
+> **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
+> **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
 
 ### 1. Preguntas de Diseño (Respondidas)
 
@@ -54,7 +56,7 @@ El flujo es:
 - Necesitáramos **comunicación full-duplex con baja latencia** donde ambos lados inician mensajes frecuentemente.
 - El frontend necesitara **reaccionar al ticket desde el mismo canal** (ej. aprobar, rechazar, o modificar el estado del ticket directamente desde la notificación sin una llamada HTTP separada). Aunque se podría diseñar un protocolo sobre SSE+POST para esto, WebSockets son más naturales para bidireccional.
 
-> **Nota:** La Parte 2 de este proyecto (chat en tiempo real con agentes) usará WebSockets precisamente porque ahí la comunicación es bidireccional. Esta separación de canales (SSE para notificaciones unidireccionales, WebSocket para chat) es intencional y está alineada con el principio de «la herramienta correcta para cada trabajo».
+> **Nota:** El chat en tiempo real con el Compliance Assistant usa WebSockets porque la comunicación allí es bidireccional. Esta separación de canales (SSE para notificaciones unidireccionales, WebSocket para chat) es intencional y sigue el principio de «la herramienta correcta para cada trabajo».
 
 ---
 
@@ -130,7 +132,7 @@ El flujo es:
 #### 3.3 Backend — Publicación de Eventos
 
 - **`data/pipelines/rfp_intake/graph.py`**: después de clasificar el documento como RFP válida (is_rfp=True), llama a la función extraída `_publish_rfp_created_event()` que a su vez invoca `sse_manager.publish("rfp_ticket_created", payload)` con los metadatos reales del cliente. La función fue extraída del pipeline inline para facilitar el testeo unitario. Si el documento no es RFP, no se publica ningún evento — esto evita notificar al dashboard con campos vacíos o tickets descartados.
-  - **`rfp_id`**: se extrae del documento clasificado (campo `rfp_id` en la salida del clasificador), no se genera artificialmente a partir del `ticket_id`. El clasificador normaliza el valor mediante `_normalize_rfp_id()`: rechaza tipos no-string (números → `None`), valida el formato con el patrón `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`, y acepta prefijos como `rfp_` (ej. `rfp_0193`) que son válidos según el BRIEFING.
+  - **`rfp_id`**: se extrae del documento clasificado (campo `rfp_id` en la salida del clasificador), no se genera artificialmente a partir del `ticket_id`. El clasificador normaliza el valor mediante `_normalize_rfp_id()`: rechaza tipos no-string (números → `None`), valida el formato con el patrón `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`, y acepta prefijos como `rfp_` (ej. `rfp_0193`) que son válidos según la especificación del proyecto.
   - **`status`**: el campo `status` se envía en inglés (`"analyzing"`) según CONTEXT.md §2, no en español (`"analizando"`). Los estados válidos son: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`.
 - **`POST /rfp/kpi-alert`**: endpoint que acepta alertas de umbral de KPI y las publica como `kpi_threshold_alert`. Diseñado para ser llamado por el pipeline de reporting cuando detecta condiciones críticas (no-show rate > 25%, denial rate > 10%).
 
@@ -269,18 +271,18 @@ Se añadieron **4 tests de validación de contrato** en `tests/pipelines/test_ss
 **Total tests SSE: 20** (16 originales + 4 nuevos).
 ---
 
-## Streaming de Chat por WebSocket — Parte 2
+## Streaming de Chat por WebSocket
 
 > **Proyecto:** Chat en tiempo real del Compliance Assistant (Claire Whitfield) — respuesta token a token vía WebSocket con interrupción de generación y recuperación de sesión.
-> **Estado:** ✅ Implementado — 35 tests WebSocket, 26 tests RAG, 16 tests SSE, 16 tests RFP, todos PASS (468 total)
+> **Estado:** ✅ Implementado — 51 tests WebSocket (35 originales + 16 Round 3), 26 tests RAG, 16 tests SSE, 16 tests RFP, todos PASS (146 total)
 
 ### 1. Preguntas de Diseño (Respondidas)
 
-#### 1.1 ¿Por qué esta funcionalidad necesita WebSockets y no te alcanza con lo que construiste en la Parte 1?
+#### 1.1 ¿Por qué esta funcionalidad necesita WebSockets y no SSE?
 
 **SSE no es suficiente porque la comunicación es unidireccional — servidor → cliente.**
 
-La Parte 1 (SSE para notificaciones RFP) funciona porque:
+SSE para notificaciones RFP funciona porque:
 - El servidor publica eventos (`rfp_ticket_created`, `kpi_threshold_alert`) y el cliente solo los consume.
 - El cliente nunca necesita enviar datos al servidor por ese canal.
 
@@ -333,7 +335,7 @@ La separación es:
 | Mecanismo | Propósito | Implementación |
 |-----------|-----------|----------------|
 | **Abort del stream** | Detener la generación de tokens en curso porque el usuario quiere redirigir | Se señaliza `asyncio.Event` de cancelación y se cancela la `asyncio.Task` que ejecuta el streaming. El generador asíncrono lanza `asyncio.CancelledError`, que se captura limpiamente. Los tokens ya emitidos se preservan como contenido parcial. |
-| **LangGraph interrupt()** | Pausar el grafo en un punto determinado para esperar una entrada humana (ej. aprobación de un departamento en RFP Parte 3) | No se usa en este flujo de chat. Si en el futuro el Compliance Assistant necesitara una pausa de grafo (esperar una confirmación), se añadiría como nodo `interrupt()` independiente del stream de tokens. |
+| **LangGraph interrupt()** | Pausar el grafo en un punto determinado para esperar una entrada humana (ej. aprobación de un departamento en el pipeline RFP) | No se usa en este flujo de chat. Si en el futuro el Compliance Assistant necesitara una pausa de grafo (esperar una confirmación), se añadiría como nodo `interrupt()` independiente del stream de tokens. |
 
 **Flujo de abort:**
 
@@ -427,7 +429,7 @@ class ChatSessionState(BaseModel):
 
 #### 3.3 ChatSessionManager — Gestor de sesiones (`services/agent/chat/manager.py`)
 
-- Singleton (mismo patrón que `SSEManager` de la Parte 1).
+- Singleton (mismo patrón que `SSEManager` para SSE).
 - `get_or_create_session(session_id, user_id)`: crea o recupera una sesión.
 - `handle_user_message(session_id, text)`: añade el mensaje del usuario al historial y arranca una tarea asyncio para la generación.
 - `handle_interrupt(session_id, new_input)`: cancela la tarea actual, preserva el contenido parcial y arranca un nuevo turno.
@@ -436,6 +438,36 @@ class ChatSessionState(BaseModel):
 **Streaming en dos fases (`_run_agent_stream`):**
 1. **Fase 1 — Streaming real token a token:** Recupera contexto RAG vía `retrieve()`, construye el prompt y llama al LLM con `stream=True`. Cada token se publica individualmente por pub/sub como `token_chunk`. El usuario ve la respuesta mientras se genera.
 2. **Fase 2 — Grafo completo:** Ejecuta `agent_graph.ainvoke()` para que el grafo procese memoria (auto-evaluación, propuestas) y guardrails de salida. La respuesta no se re-emite (ya se mostró en Fase 1), pero el grafo corre completo para mantener checkpoints y trazas.
+
+##### 3.3.1 Streaming RAG — `streaming_rag.py`
+
+**Arquitectura**: El LLM (OpenAI sync client) se ejecuta en un hilo separado vía `run_in_executor` para no bloquear el event loop. La comunicación entre el hilo productor y el generador asíncrono se realiza mediante `_BucketBlocker`, una cola thread-safe acotada (`queue.Queue`) con señalización eficiente vía `loop.call_soon_threadsafe` + `asyncio.Event`.
+
+**_BucketBlocker**:
+- `put(token)` y `put_sentinel()` se llaman desde el hilo; usan `queue.put_nowait()` con reintento ante cola llena, y polling de `_closed_event` con timeout 0.1s en lugar de bloqueo infinito. Si el bucket está cerrado, retornan silenciosamente.
+- `async_get()` se llama desde asyncio; usa un patrón de **doble verificación** (*double-check*): limpia el notifier al inicio → `get_nowait()` → si vacío, reconfirma que sigue vacío → solo entonces espera `notifier.wait()`. Esto elimina la carrera entre `clear()` y `get_nowait()`.
+- `close()`: setea `_closed` y `_closed_event`, despierta al consumidor, vacía elementos pendientes.
+
+**Cancelación en dos niveles**:
+1. **Nivel público** (`asyncio.Event` recibido como `cancel_event`): el manager lo setea al recibir `interrupt_requested`.
+2. **Watcher task** (`_watch_cancel`): tanque asíncrono que espera `cancel_event.wait()`, propaga al hilo via `cancel_signal` (threading.Event) y cierra el `response` del proveedor para desbloquear al hilo si está bloqueado en lectura.
+3. **Nivel hilo** (`cancel_signal` threading.Event): verificado ANTES de `create()`, INMEDIATAMENTE DESPUÉS de `create()`, y en cada iteración del stream.
+
+**_run_sync_stream** (hilo en executor):
+- Verifica `cancel_signal` antes de crear el response, tras `create()` (si cancelaron durante la creación, el response se cierra sin iterar), y en cada chunk.
+- `_close_response()`: cierra el objeto response del proveedor si tiene `close()`. Es **idempotente** — seguro llamarlo múltiples veces (el hilo lo cierra en `finally`; el lado asíncrono puede cerrarlo excepcionalmente durante cancelación).
+- El `finally` cierra el response ANTES de enviar el centinela (`put_sentinel`), garantizando que incluso si put_sentinel falla, el response queda cerrado.
+- Si hay error del proveedor, lo captura y lo propaga via `error_holder` para que el generador lance `StreamError`.
+
+**Flujo completo** (Round 3 — 5 correcciones aplicadas):
+
+| # | Corrección | Descripción |
+|---|-------------|-------------|
+| 1 | **CancelledError cierra response** | El handler `except asyncio.CancelledError` en `stream_generate_answer()` ahora llama a `_close_response(response_holder[-1])` antes de cancelar executor y cerrar bucket. Sin esto, el hilo quedaba bloqueado en la lectura del stream del proveedor sin poder ser interrumpido. |
+| 2 | **Cancel check tras create()** | Si la cancelación ocurre durante `client.chat.completions.create()`, el response se acaba de recibir y debe cerrarse sin iterarlo. La verificación `if cancel_signal.is_set(): return` inmediatamente después de `create()` lo garantiza. El response se cierra en el `finally` de `_run_sync_stream`. |
+| 3 | **Docstring de ownership** | `_run_sync_stream` cambió de "único propietario" a "propietario principal" del response, porque tanto el hilo como el lado asíncrono pueden cerrarlo (operación idempotente gracias a `_close_response`). |
+| 4 | **BucketBlocker put/put_sentinel con timeout** | Las versiones anteriores usaban `queue.put()` bloqueante que podía dejar al productor atascado para siempre si el consumidor desaparecía. Ahora verifican `_closed` al inicio y en bucles con timeout (0.1s) haciendo polling de `_closed_event`. Si el bucket está cerrado, retornan silenciosamente. |
+| 5 | **16 tests deterministas nuevos** | 5 clases en `test_chat_websocket.py` que usan sincronización directa (sin timing): `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker`. |
 
 #### 3.4 WebSocket Handler (`services/api/routes/chat_ws.py`)
 
@@ -446,7 +478,7 @@ class ChatSessionState(BaseModel):
 - **Mensajes entrantes**:
   - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
   - `interrupt_requested`: cancela generación actual, preserva contenido parcial (no se pierden los tokens ya mostrados), arranca nuevo turno.
-- **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
+- **Eventos salientes** (formato JSON con eventos y payloads estructurados):
   - `token_chunk`: un token del asistente.
   - `generation_completed`: fin de generación exitosa.
   - `generation_interrupted`: generación abortada por usuario.
@@ -511,7 +543,7 @@ class ChatSessionState(BaseModel):
 | `uis/backoffice/lib/wsClient.ts` | ✅ Creado | Cliente WebSocket con backoff, interrupt, rehidratación |
 | `uis/backoffice/app/compliance/page.tsx` | ✅ Creado | Página de chat compliance con tokens en vivo |
 | `uis/backoffice/components/BackofficeHeader.tsx` | ✅ Modificado | Enlace a Compliance Chat |
-| `tests/pipelines/test_chat_websocket.py` | ✅ Creado | Tests de contrato WebSocket, interrupción, reconexión |
+| `tests/pipelines/test_chat_websocket.py` | ✅ Creado (ampliado) | Tests de contrato WebSocket (35 originales + 16 Round 3) — incluye `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker` |
 
 ### 7. Limitaciones Conocidas
 

@@ -106,6 +106,19 @@ export default function ComplianceChatPage() {
     setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
   }, []);
 
+  const onMessageUpdated = useCallback((messageId: string, content: string, status: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? { ...m, content, status: status as "completed" | "streaming" | "interrupted" }
+          : m
+      )
+    );
+    if (status === "completed") {
+      setStreamingMessageId(null);
+    }
+  }, []);
+
   const onWsError = useCallback((message: string) => {
     console.error("WebSocket error:", message);
   }, []);
@@ -118,6 +131,7 @@ export default function ComplianceChatPage() {
     onCompleted,
     onInterrupted,
     onSnapshot,
+    onMessageUpdated,
     onError: onWsError,
   });
 
