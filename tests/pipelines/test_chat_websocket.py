@@ -2404,15 +2404,25 @@ class TestValidateBeforeTransmit:
         from services.agent.chat.streaming_rag import generate_full_answer
 
         cancel = asyncio.Event()
-        result = await generate_full_answer(
-            question="¿Qué es compliance?",
-            chunks=SAMPLE_CHUNKS,
-            memory_facts=[{"fact": "HealthCore opera en US y UK"}],
-            system_role_message="Eres un asistente de compliance.",
-            cancel_event=cancel,
-        )
-        assert isinstance(result, str), "Debe devolver string completo"
-        assert len(result) > 0, "Debe contener contenido"
+
+        stream = MockStream(["Respuesta ", "completa."])
+        mock_client = _make_mock_client(stream)
+
+        with patch(
+            "services.agent.chat.streaming_rag.get_generation_client",
+            return_value=mock_client,
+        ):
+            result = await generate_full_answer(
+                question="¿Qué es compliance?",
+                chunks=SAMPLE_CHUNKS,
+                memory_facts=[{"fact": "HealthCore opera en US y UK"}],
+                system_role_message="Eres un asistente de compliance.",
+                cancel_event=cancel,
+            )
+
+        assert result == "Respuesta completa."
+        mock_client.chat.completions.create.assert_called_once()
+        assert stream.closed
 
     @pytest.mark.asyncio
     async def test_generate_full_answer_honours_cancel(self):
