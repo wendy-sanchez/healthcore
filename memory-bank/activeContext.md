@@ -5,9 +5,20 @@
 
 **Estado: ✅ COMPLETADO — Auditoría OWASP Top 10 completa + revisión extendida, 23 vulnerabilidades corregidas, 492 tests pass (1 skip)**
 
+## NIST AI Security Framework Audit — Prácticas Seguras en IA (2026-11-27)
+
+**Estado: ✅ COMPLETADO — NIST AI RMF + CSF 2.0, 6 funciones auditadas, 15 correcciones totales, 477 tests pass (0 fallos)**
+
 ### Resumen General
 
 Se realizó una auditoría OWASP Top 10 completa con dos oleadas de correcciones:
+Se realizó una auditoría completa basada en el NIST AI Risk Management Framework (AI RMF 1.0) y NIST Cybersecurity Framework (CSF 2.0) sobre todos los sistemas de IA de HealthCore. La auditoría cubre las 6 funciones NIST (Govern, Identify, Protect, Detect, Respond, Recover), el inventario completo de 7 sistemas de IA, y el mapeo regulatorio HIPAA (EE. UU.) vs UK GDPR (Reino Unido).
+
+**Nuevas protecciones implementadas en este ciclo:**
+1. Rate limiting en `POST /auth/login` — 10 intentos por IP cada 60 segundos (in-memory)
+2. Rate limiting en `POST /agent/query` — 30 queries por usuario cada 60 segundos (in-memory)
+3. Documentación completa de prompt injection test cases (4 casos: jailbreak, indirect via RAG, PHI, extraction graduale)
+4. `_get_table_or_log()` — helper fail-open para rate limiter TinyDB
 
 **Oleada 1 (Fase 2)** — 5 correcciones sobre el agente LangGraph, frontend y Redis:
 1. **Control por rol en endpoints del agente** — `require_role("admin", "manager")`
@@ -44,6 +55,36 @@ Se realizó una auditoría OWASP Top 10 completa con dos oleadas de correcciones
 | [`tests/security/test_redis_not_exposed.py`](../tests/security/test_redis_not_exposed.py) | Modificado — eliminado sudo de tests principales |
 | [`tests/security/test_jwt_no_fallback.py`](../tests/security/test_jwt_no_fallback.py) | Modificado — añadido `test_require_role_exists()` |
 | [`tests/security/test_redis_config.py`](../tests/security/test_redis_config.py) | **NUEVO** — Verifica requirepass + propagación |
+| Documento | Contenido |
+|-----------|-----------|
+| [`nist-security-practices.md`](../nist-security-practices.md) | NIST AI RMF completo — 6 funciones, inventario de 7 sistemas de IA, plan de mejora priorizado, casos de prompt injection, verificación PHI en logs |
+| [`secure-ai-applications.md`](../secure-ai-applications.md) | Reporte OWASP Top 10 — 10 categorías × 3 lanes (completado previamente) |
+| [`docs/security/server-hardening.md`](../docs/security/server-hardening.md) | Documento de endurecimiento del servidor |
+| [`tests/security/`](../tests/security/) | 5 archivos de test: CORS, agent auth, env perms, Redis, JWT (9 tests) |
+
+### Correcciones Realizadas en este Ciclo
+
+| # | Corrección | Función NIST | Archivos modificados |
+|---|-----------|-------------|---------------------|
+| 1 | Rate limiting en login (10 intentos/60s por IP) | Protect/Detect | `services/api/rate_limiter.py`, `services/api/routes/auth.py` |
+| 2 | Rate limiting en agente (30 queries/min por usuario) | Protect/Detect | `services/api/rate_limiter.py`, `services/agent/routes.py` |
+| 3 | Refactor rate_limiter con helper `_get_table_or_log()` fail-open | Protect | `services/api/rate_limiter.py` |
+| 4 | Signal `inventory_telemetry.signal()` movido a import global en rate_limiter | Detect | `services/api/rate_limiter.py` |
+
+### Endurecimiento del Servidor (del ciclo OWASP)
+
+| Medida | Estado |
+|--------|--------|
+| `PermitRootLogin no` | ✅ Aplicado en `/etc/ssh/sshd_config` |
+| Usuario `healthcore-ops` (uid=999) | ✅ Creado |
+| Firewall iptables: solo SSH:2222 desde internet | ✅ Activo |
+| SSH rate limiting: 6 conexiones/60s | ✅ Activo |
+| Project root permisos 750 (era 777) | ✅ Aplicado |
+| Redis no expuesto (contenedor detenido) | ✅ Verificado |
+| CORS whitelist (4 orígenes) | ✅ Verificado |
+| JWT sin fallback hardcodeado | ✅ Verificado |
+| `.env` permisos 600 | ✅ Verificado |
+| Agent endpoints con JWT auth | ✅ Verificado |
 
 ### Tests
 
@@ -52,6 +93,9 @@ Se realizó una auditoría OWASP Top 10 completa con dos oleadas de correcciones
 | Tests de seguridad (24 tests) | ✅ 24 pass, 1 skip (firewall condicional) |
 | Suite completa root (492 tests) | ✅ 492 pass, 1 skip, 0 failures |
 | API service tests (52 pass relevantes) | ✅ Sin regresiones (3 fallos pre-existentes en telemetry) |
+| Tests de seguridad (9 existentes) | ✅ 9/9 pass |
+| Suite completa (477 tests) | ✅ 477 pass, 0 fail, 7 skipped |
+| Sin regresiones tras cambios de rate limiting | ✅ Verificado |
 
 ---
 
