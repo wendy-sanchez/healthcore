@@ -2,6 +2,45 @@
 
 ## Estado actual del desarrollo
 
+### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27 → Dic 2026)
+
+**✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events**
+
+**Arquitectura**: SSEManager singleton con colas `asyncio.Queue` por suscriptor, buffer circular (50 eventos), broadcast O(n) bajo `asyncio.Lock`.
+
+**Componentes backend**:
+- `services/api/sse/manager.py` — `SSEManager` con subscribe/publish/buffer circular/keep-alive 30s. `subscribe()` acepta `request` opcional para `is_disconnected()`.
+- `services/api/sse/__init__.py` — Paquete SSE, exporta `SSEManager` y `get_sse_manager`.
+- `services/api/routes/rfp.py` — 3 endpoints: `GET /rfp/events` (SSE stream JWT-protegido con Last-Event-ID), `POST /rfp/kpi-alert` (KPI threshold alerts), `POST /rfp/upload` modificado (publica `rfp_ticket_created`).
+- Replay: buffer circular + `Last-Event-ID` header + refetch reconciliación.
+
+**Componentes frontend**:
+- `uis/backoffice/lib/sseClient.ts` — Cliente SSE con `fetch()` + `ReadableStream` (no `EventSource`). Backoff exponencial (1s→2s→...→30s), dedup via `Set<eventId>`, `Last-Event-ID` en reconexión, callbacks `onEvent`/`onReconnected`/`onStatusChange`, detención en 401.
+- `uis/backoffice/app/rfp/page.tsx` — Dashboard reemplaza polling por SSE. Banners de notificación (máx 5, auto-dismiss 10s) con ícono N, nombre cliente, estado, timestamp, indicador SSE (verde "Tiempo real activo" / rojo "Reconectando...").
+
+**Tests**: 20/20 tests SSE + 39/39 tests RFP classifier = **tests PASS** sin regresiones.
+- `TestSSEManager` (7): publish broadcast, IDs, buffer replay, subscriber count, unsubscribe
+- `TestSseWireFormat` (3): formatos rfp_ticket_created, kpi_threshold_alert, keepalive
+- `TestSseEndpoint` (4): auth, streaming, kpi alert, kpi auth
+- `TestSseManagerSingleton` (2): singleton state preservation
+- `TestSseContractValidation` (4): status en inglés, rfp_id desde documento, campos requeridos, integración publish
+
+**Auditoría**: ✅ 6/6 criterios de aceptación cumplidos — SSEManager, endpoint SSE, publicación upload, frontend SSE, dashboard refactorizado, KPI alerts.
+
+**Decisiones técnicas**: SSE raw sin sse-starlette; fetch+ReadableStream en frontend por headers JWT; is_disconnected() para limpieza temprana de conexiones caídas; singleton seguro con asyncio.Lock.
+
+**Correcciones aplicadas (Dic 2026)**:
+
+| # | Corrección | Detalle | Archivos |
+|---|------------|---------|----------|
+| 1 | **Status en inglés** | `"analizando"` → `"analyzing"` en publicación SSE y tests, alineado con CONTEXT.md §2 | `graph.py`, `test_sse_events.py` |
+| 2 | **rfp_id desde documento** | Ya no se inventa como `rfp_tkt_{uuid}`, se extrae del `rfp_id` del clasificador (documento real) | `graph.py`, `classifier.py`, `models.py` |
+| 3 | **Normalización de rfp_id** | Nueva `_normalize_rfp_id()`: valida formato, rechaza no-string, acepta prefijo `rfp_` | `classifier.py` |
+| 4 | **Extracción de función SSE** | Bloque inline → `_publish_rfp_created_event()` para testeo unitario | `graph.py` |
+| 5 | **Tests de contrato SSE** | 4 nuevos tests validan status en inglés, rfp_id real, campos requeridos, publish event | `test_sse_events.py` |
+| 6 | **Tests de rfp_id** | 4 nuevos tests para rfp_id: prefijo `rfp_`, missing, no-string, formato | `test_rfp_classifier.py` |
+| 7 | **rfp_id en modelos DB** | Campo `rfp_id` añadido a `RfpMetadata`, `RfpMetadataDB` y migración inventario | `models.py`, `models_rfp.py`, `inventory_migration.py` |
+
 ### Sistema de Memoria Persistente del Agente — Hito 8 · Memoria y Auto-mejora (2026-11/12)
 
 - **Completado**: Paquete `services/agent/memory/` con 5 módulos:

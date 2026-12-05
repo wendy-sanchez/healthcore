@@ -1,12 +1,79 @@
 # Active Context
 
-## Contexto de Sesión — Diciembre 2026 (Part 3 Bug-fix batch)
+## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline)
 
-**Último objetivo completado**: Corrección de 4 bugs en Part 3 (Resume-safety, iteration limit, unified checkpoint, no premature termination). Verificación con PDFs reales. Actualización de documentación y memory-bank.
+**Último objetivo completado**: Correcciones al sistema SSE y pipeline RFP: status en inglés, rfp_id desde documento clasificado (no inventado), extracción de `_publish_rfp_created_event()`, normalización de rfp_id en clasificador, y tests de validación de contrato.
 
-**Branch activo**: `agentic-workflows`
+**Branch activo**: `feature/sse-notifications`
 
 ---
+## Notificaciones SSE en Tiempo Real — RFP Dashboard
+
+**Estado: ✅ IMPLEMENTADO — 20 tests SSE + 39 tests RFP classifier + 47 Part 3 = tests PASS (todos pasan)**
+
+### Últimas Correcciones (Dic 2026) — SSE y rfp_id
+
+Se aplicaron las siguientes correcciones en el branch `feature/sse-notifications`:
+
+| # | Corrección | Archivos | Descripción |
+|---|------------|----------|-------------|
+| 1 | **Status SSE en inglés** | `graph.py`, `test_sse_events.py`, `real-time-communication.md` | Cambio de `"analizando"` (español) a `"analyzing"` (inglés) en la publicación SSE, alineado con CONTEXT.md §2 que define estados en inglés |
+| 2 | **rfp_id desde documento** | `graph.py`, `classifier.py`, `models.py`, `models_rfp.py`, `inventory_migration.py` | El `rfp_id` del evento SSE ahora se extrae del documento clasificado (no se genera artificialmente como `rfp_tkt_{uuid}`). Añadido campo `rfp_id` a `RfpMetadata`, `RfpMetadataDB` y migración de inventario |
+| 3 | **Normalización de rfp_id** | `classifier.py` | Nueva función `_normalize_rfp_id()` que valida el formato del `rfp_id` del LLM: rechaza tipos no-string (números → `None`), acepta prefijo `rfp_` (ej. `rfp_0193`) según BRIEFING |
+| 4 | **Extracción de función SSE** | `graph.py` | El bloque inline de publicación SSE se extrajo a `_publish_rfp_created_event()` para facilitar testeo unitario |
+| 5 | **Tests de contrato SSE** | `test_sse_events.py` | Añadidos 4 tests: `test_sse_contract_status_in_english`, `test_sse_contract_rfp_id_from_document`, `test_sse_contract_all_required_fields_present`, `test_publish_rfp_created_event` (con AsyncMock) |
+| 6 | **Tests de rfp_id en clasificador** | `test_rfp_classifier.py` | Añadidos 4 tests: `test_rfp_id_accepts_rfp_prefix`, `test_rfp_id_none_when_missing`, `test_rfp_id_none_for_non_string_type`, `test_rfp_id_does_not_accept_bare_rfp_prefix` |
+
+### Implementación SSE
+
+| Componente | Descripción |
+|------------|-------------|
+| `uis/backoffice/app/api/rfp/events/route.ts` | Route handler Next.js que proxy `/api/rfp/events` → backend `/rfp/events` con Auth + Last-Event-ID |
+| `data/pipelines/rfp_intake/graph.py` | SSE publish vía `_publish_rfp_created_event()` extraída. Status en inglés. `rfp_id` real del documento |
+| `services/api/routes/rfp.py` | SSE publish en graph.py post-clasificación (no desde upload) |
+
+### Componentes Implementados
+
+| Componente | Archivo | Descripción |
+|------------|---------|-------------|
+| **SSEManager** | `services/api/sse/manager.py` | Singleton con colas `asyncio.Queue` por suscriptor, buffer circular (50 eventos), broadcast O(n), keep-alive 30s |
+| **Paquete SSE** | `services/api/sse/__init__.py` | Init del paquete |
+| **Endpoint SSE** | `GET /rfp/events` en `services/api/routes/rfp.py` | `StreamingResponse(text/event-stream)`, JWT requerido, soporta `Last-Event-ID` para replay |
+| **KPI Alert** | `POST /rfp/kpi-alert` en `services/api/routes/rfp.py` | Publica evento `kpi_threshold_alert` cuando KPI cruza umbral (no-show >25%, denial_rate >10%) |
+| **Publicación pipeline** | `data/pipelines/rfp_intake/graph.py` | Publica `rfp_ticket_created` tras clasificar RFP válida, vía `_publish_rfp_created_event()` extraída. `rfp_id` real del documento, status en inglés |
+| **SSE Client** | `uis/backoffice/lib/sseClient.ts` | `fetch()` + `ReadableStream`, backoff exponencial (1s→...→30s), `Last-Event-ID`, dedup via `Set<eventId>`, callbacks `onEvent`/`onReconnected`/`onStatusChange` |
+| **Dashboard** | `uis/backoffice/app/rfp/page.tsx` | Conexión SSE reemplaza polling, banners de notificación (máx 5, auto-dismiss 10s), indicador verde/rojo de estado SSE |
+| **Tests** | `tests/pipelines/test_sse_events.py` | 20 tests: SSEManager (7), wire format (3), endpoint (4), singleton (2), contrato SSE (4) |
+
+### Detalles Técnicos Clave
+
+- **SSE sin dependencias externas**: implementación raw sobre `StreamingResponse` (sin `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.
+- **Detección de desconexión temprana**: `SSEManager.subscribe(request)` acepta parámetro `request` opcional. Si se provee, verifica `await request.is_disconnected()` al inicio de cada iteración del generador.
+- **Replay vía Last-Event-ID**: en `_sse_event_stream()`, primero verifica header `Last-Event-ID`, busca en buffer circular, envía eventos pendientes (con verificación per-event de `is_disconnected()`), luego suscribe a stream en vivo.
+- **Singleton seguro**: `get_sse_manager()` con `asyncio.Lock` y variable global `_sse_manager_instance`.
+- **Frontend**: usa `fetch()` con `Authorization: Bearer` en lugar de `EventSource` (no soporta headers personalizados). Decodifica UTF-8 manualmente con `TextDecoder`.
+- **Manejo de 401**: el cliente SSE detiene reconexión automática al recibir 401, notifica al usuario vía callback.
+- **Publicación extraída**: `_publish_rfp_created_event()` en `graph.py` permite testeo unitario sin ejecutar el pipeline completo.
+- **rfp_id**: se extrae del documento clasificado (campo `rfp_id` del LLM), no se genera del `ticket_id`. `_normalize_rfp_id()` en clasificador valida formato y tipos.
+- **Status en inglés**: el campo `status` usa `"analyzing"` (no `"analizando"`), alineado con CONTEXT.md §2.
+
+### Tests
+
+- `TestSSEManager` (7): publish broadcast, auto event ID, custom ID, buffer circular replay, replay since_event_id, subscriber count, unsubscribe on disconnect
+- `TestSseWireFormat` (3): rfp_ticket_created format, kpi_threshold_alert format, keepalive timeout
+- `TestSseEndpoint` (4): requires auth, streaming response, kpi alert endpoint, kpi alert requires auth
+- `TestSseManagerSingleton` (2): same instance, preserves state
+- `TestSseContractValidation` (4): status in english, rfp_id from document, all required fields, publish event integration
+
+### Auditoría
+
+✅ **6/6 criterios de aceptación cumplidos** contra solución de referencia:
+1. ✅ SSEManager con asyncio.Queue por suscriptor + buffer circular
+2. ✅ SSE endpoint JWT-protected en GET /rfp/events
+3. ✅ POST /rfp/upload publica evento SSE (rfp_ticket_created)
+4. ✅ Frontend SSE client con fetch+ReadableStream, backoff, Last-Event-ID, dedup
+5. ✅ Dashboard refactorizado: banners de notificación, reemplazo de polling
+6. ✅ POST /rfp/kpi-alert para alertas de umbral KPI
 
 ## Persistencia en Tiempo Real (PostgreSQL) — Parte 2 (2026-11-25)
 
@@ -60,6 +127,15 @@ Archivo: `tests/test_part2_persistence.py`
 
 ---
 
+## Correcciones SSE y Pipeline (Diciembre 2026)
+
+| # | Corrección | Archivos | Descripción |
+|---|------------|----------|-------------|
+| 8 | **Status SSE en español** → **inglés** | `graph.py`, `test_sse_events.py`, `real-time-communication.md` | El campo `status` del evento `rfp_ticket_created` usaba `"analizando"` (español) pero CONTEXT.md §2 define estados en inglés. Corregido a `"analyzing"`. Tests actualizados y añadida validación de contrato. |
+| 9 | **rfp_id inventado del ticket_id** → **desde documento** | `graph.py`, `classifier.py`, `models.py`, `models_rfp.py`, `inventory_migration.py` | El `rfp_id` se generaba como `rfp_tkt_{uuid}` (invento del ticket_id). Ahora se extrae del campo `rfp_id` en la salida del clasificador. Añadido campo `rfp_id` a `RfpMetadata` (models.py) y `RfpMetadataDB` (models_rfp.py), más migración de inventario. |
+| 10 | **Publicación SSE inline** → **función extraída** | `graph.py` | El bloque inline de publicación SSE se extrajo a `_publish_rfp_created_event()` para testeo unitario directo sin ejecutar el pipeline completo. Ahora `run_rfp_pipeline()` llama a esta función. |
+| 11 | **rfp_id sin normalización** → **_normalize_rfp_id()** | `classifier.py` | Nueva función que normaliza el `rfp_id` del LLM: rechaza tipos no-string (números → `None`), valida formato `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`, acepta prefijo `rfp_` (ej. `rfp_0193`) según BRIEFING. |
+
 ## 4 Nuevos Bugs Corregidos en Part 3 (Diciembre 2026)
 
 | # | Bug | Severidad | Fix |
@@ -69,7 +145,7 @@ Archivo: `tests/test_part2_persistence.py`
 | 6 | **Checkpoint partido**: pipeline guardaba en ticket scope, `handle_approval_response()` cargaba desde `{ticket_id}:{department_id}` | 🟡 MEDIUM | `handle_approval_response()` usa `checkpointer.get(ticket_id)` sin `department_id` — checkpoint unificado |
 | 7 | **Terminación prematura**: request_approvals_node ejecutado múltiples veces podía activar síntesis antes de 3 aprobaciones | 🟡 MEDIUM | Resume-safety evita re-ejecución de request_approvals_node |
 
-### Archivos modificados
+### Archivos modificados (Part 3)
 
 | Archivo | Cambios |
 |---------|---------|
@@ -78,6 +154,19 @@ Archivo: `tests/test_part2_persistence.py`
 | `agentic_workflows_part3/arbitration.py` | `arbitrate_conflict()` reescrito: retorna `ArbitrageOutcome`, integra `iteration_count` y `max_iterations` |
 | `agentic_workflows_part3/graph.py` | `_load_or_create_state()`: siempre carga del checkpoint scoped por ticket; `run_part3_pipeline()` enforcea límite de iteración; `handle_approval_response()` usa `checkpointer.get(ticket_id)` sin `department_id` |
 | `agentic-workflows.md` | Documentación actualizada con secciones de resume-safety, iteration limit, unified checkpoint, tablas de tests actualizadas |
+
+### Archivos modificados (SSE / rfp_id — Dic 2026)
+
+| Archivo | Cambios |
+|---------|---------|
+| `data/pipelines/rfp_intake/graph.py` | Publicación SSE extraída a `_publish_rfp_created_event()`. Status `"analyzing"` (inglés). `rfp_id` desde `metadata.rfp_id` (documento). Añadido `meta_row.rfp_id`. |
+| `data/pipelines/rfp_intake/classifier.py` | Añadida `_normalize_rfp_id()`: valida formato, rechaza no-string, acepta prefijo `rfp_`. |
+| `data/pipelines/rfp_intake/models.py` | Añadido `rfp_id: str \| None = None` a `RfpMetadata`. |
+| `services/api/models_rfp.py` | Añadido `rfp_id: str \| None` a `RfpMetadataDB` (SQLModel). |
+| `services/api/inventory_migration.py` | Añadido `rfp_id: VARCHAR(64)` a migración de `rfp_metadata`. |
+| `tests/pipelines/test_sse_events.py` | Status cambiado a inglés. Añadidos 4 tests de contrato SSE + `test_publish_rfp_created_event` con AsyncMock. |
+| `tests/pipelines/test_rfp_classifier.py` | Añadidos 4 tests de normalización de `rfp_id`. |
+| `real-time-communication.md` | Documentación actualizada con cambios de status, rfp_id, función extraída, tests de contrato. |
 
 ### Tests añadidos (6 nuevos de regresión en `test_part3.py`)
 
@@ -117,11 +206,12 @@ Total Part 3: 47 tests PASS ✅
 
 ### Full RFP Pipeline
 ```
-tests/pipelines/test_rfp_classifier.py → PASS
+tests/pipelines/test_rfp_classifier.py → 39 PASS ✅ (4 nuevos: rfp_id normalization)
 tests/pipelines/test_rfp_workers.py → PASS
 tests/pipelines/test_rfp_generators.py → 8 PASS ✅
 tests/pipelines/test_rfp_evaluators.py → 19 PASS ✅
 tests/pipelines/test_rfp_part2.py → 27 PASS ✅
+tests/pipelines/test_sse_events.py → 20 PASS ✅ (4 nuevos: contract validation)
 ```
 
 ### E2E

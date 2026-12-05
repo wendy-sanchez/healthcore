@@ -7,6 +7,41 @@
 - Configuración estricta en tsconfig.json (strict, noImplicitAny, noUnusedLocals, noUnusedParameters).
 - Script de validación: npm run typecheck.
 
+### Notificaciones SSE en Tiempo Real (2026-11-27 → Dic 2026)
+- **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.
+- **SSEManager**: `services/api/sse/manager.py` — Singleton con `asyncio.Queue` por suscriptor, buffer circular `deque(maxlen=50)`, `asyncio.Lock` para lista de suscriptores, keep-alive cada 30s con `asyncio.wait_for`. `subscribe()` acepta `request` opcional para `await request.is_disconnected()`.
+- **Endpoint SSE**: `GET /rfp/events` — `StreamingResponse(async _sse_event_stream())`, JWT via `Depends(get_current_user)`, soporta `Last-Event-ID` header para replay.
+- **KPI Alert endpoint**: `POST /rfp/kpi-alert` — acepta `KpiAlertPayload` (location_id, kpi_type, kpi_value, threshold, etc.) y publica vía SSEManager.
+- **Frontend SSE Client**: `uis/backoffice/lib/sseClient.ts` — `fetch()` + `ReadableStream<Uint8Array>` (no `EventSource` por headers JWT). `TextDecoder` para UTF-8. Backoff exponencial (1s→2s→...→30s). `Set<eventId>` para dedup. Callbacks: `onEvent`, `onReconnected`, `onStatusChange`.
+- **Dashboard SSE**: `uis/backoffice/app/rfp/page.tsx` — `useEffect()` con `SSEClient`, reemplaza polling `setInterval`. Banners de notificación con indicador de conexión (verde/rojo).
+- **Tests**: `tests/pipelines/test_sse_events.py` — 20 tests (SSEManager 7, wire format 3, endpoint 4, singleton 2, contrato SSE 4). Se ejecutan con `uv run python -m pytest tests/pipelines/test_sse_events.py`.
+
+#### Correcciones SSE (Dic 2026)
+
+| # | Cambio | Descripción |
+|---|--------|-------------|
+| 1 | **Status en inglés** | El campo `status` del evento `rfp_ticket_created` cambió de `"analizando"` (español) a `"analyzing"` (inglés) para alinearse con CONTEXT.md §2. Los estados válidos son: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`. |
+| 2 | **rfp_id desde documento** | `rfp_id` ya no se genera como `rfp_tkt_{uuid}` a partir del `ticket_id`. Ahora se extrae del campo `rfp_id` en la salida del clasificador (`classification["rfp_id"]`), que proviene del documento RFP real. |
+| 3 | **Publicación extraída** | El bloque inline de publicación SSE en `run_rfp_pipeline()` se extrajo a una función independiente `_publish_rfp_created_event()` en `graph.py`, que acepta `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type` como parámetros. Esto permite testeo unitario directo con `AsyncMock` sin ejecutar el pipeline completo. |
+| 4 | **Tests de contrato** | 4 nuevos tests verifican: (a) status en inglés, (b) rfp_id real del documento, (c) todos los campos requeridos presentes, (d) integración de `_publish_rfp_created_event()`. |
+
+### RFP Classifier — rfp_id normalization (Dic 2026)
+
+El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva función `_normalize_rfp_id()` que se ejecuta después de la clasificación:
+
+- Si la clave `rfp_id` no existe en el resultado del LLM → se añade con `None`.
+- Si el valor no es `str` (ej. número `12345`) → se fuerza a `None`.
+- Si el valor es `str` → se valida contra el patrón `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`.
+  - El prefijo `rfp_` (ej. `rfp_0193`) es válido según el BRIEFING.
+  - Valores que no cumplan el patrón → se normalizan a `None`.
+- La función **no rechaza** el prefijo `rfp_` del documento. El BRIEFING muestra ejemplos como `rfp_0193` que deben ser aceptados.
+
+**Tests**: 4 nuevos tests en `TestRfpClassifier`:
+- `test_rfp_id_accepts_rfp_prefix_from_document` — Acepta `rfp_0193`
+- `test_rfp_id_none_when_missing` — LLM sin `rfp_id` → `None`
+- `test_rfp_id_none_for_non_string_type` — `rfp_id: 12345` (número) → `None`
+- `test_rfp_id_does_not_accept_bare_rfp_prefix` — Valida formato correcto
+
 ### Sitio estático (hito web)
 - HTML semántico (index/application en EN y ES).
 - Tailwind CSS via CDN para estilos utilitarios.

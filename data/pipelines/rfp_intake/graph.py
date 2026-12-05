@@ -38,6 +38,7 @@ from data.pipelines.rfp_intake.synthesizer import synthesize
 from data.pipelines.rfp_intake.workers import run_worker, run_worker_rule_based
 from data.pipelines.rfp_intake.cycle import run_part2_pipeline
 from services.api.models_rfp import DepartmentSectionDB
+from services.api.sse.manager import get_sse_manager
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,8 @@ async def run_rfp_pipeline(ticket_id: str, pdf_path: str | None = None) -> dict[
                 metadata.covered_population = int(classification["covered_population"])
             except (ValueError, TypeError):
                 pass
+        if classification.get("rfp_id"):
+            metadata.rfp_id = classification["rfp_id"]
         if classification.get("deadline"):
             metadata.deadline = classification["deadline"]
         if classification.get("budget_range"):
@@ -212,6 +215,7 @@ async def run_rfp_pipeline(ticket_id: str, pdf_path: str | None = None) -> dict[
                 meta_row.covered_population = metadata.covered_population
                 meta_row.deadline = metadata.deadline
                 meta_row.budget_range = metadata.budget_range
+                meta_row.rfp_id = metadata.rfp_id
                 meta_row.currency = metadata.currency
                 meta_row.departments_needed = metadata.departments_mentioned or None
                 meta_row.extra_departments_mentioned = metadata.extra_departments_mentioned or None
@@ -225,6 +229,16 @@ async def run_rfp_pipeline(ticket_id: str, pdf_path: str | None = None) -> dict[
 
         logger.info("Documento clasificado como RFP. Metadatos: cliente=%s, país=%s, programa=%s",
                      metadata.client_name, metadata.client_country, metadata.program_type)
+
+
+        # Publicar evento SSE para notificar al dashboard (solo RFPs válidas)
+        await _publish_rfp_created_event(
+            ticket_id=ticket_id,
+            rfp_id=metadata.rfp_id,
+            client_name=metadata.client_name,
+            client_country=metadata.client_country,
+            program_type=metadata.program_type,
+        )
 
         # ── Nodo 5: Orchestrate ────────────────────────────────────
         logger.info("[Nodo 4/6] Orquestando descomposición por departamento...")
@@ -466,6 +480,39 @@ async def run_rfp_pipeline(ticket_id: str, pdf_path: str | None = None) -> dict[
             logger.exception("Error adicional actualizando ticket en DB")
 
         return state
+
+
+async def _publish_rfp_created_event(
+    ticket_id: str,
+    rfp_id: str | None,
+    client_name: str | None,
+    client_country: str | None,
+    program_type: str | None,
+) -> None:
+    """Publica evento SSE rfp_ticket_created para el dashboard.
+
+    Extraído del pipeline para facilitar testeo unitario.
+    El pipeline de producción (run_rfp_pipeline) invoca esta función
+    tras clasificar un documento como RFP válida.
+    """
+    try:
+        sse_manager = get_sse_manager()
+        await sse_manager.publish(
+            event="rfp_ticket_created",
+            data={
+                "ticket_id": ticket_id,
+                "rfp_id": rfp_id,
+                "client_name": client_name,
+                "client_country": client_country,
+                "program_type": program_type,
+                "status": "analyzing",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except Exception as e:
+        logger.warning("No se pudo publicar evento SSE para ticket %s: %s",
+                     ticket_id, e)
+
 
 
 def _extract_initial_metadata(markdown_content: str) -> tuple[RfpMetadata, ReadabilityMetrics]:

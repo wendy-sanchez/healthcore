@@ -5,6 +5,7 @@ def migrate_inventory(engine) -> None:
     additions = {
         "medical_supplies": {"expiry_date": "DATE"},
         "supply_consumptions": {"department": "VARCHAR(32)"},
+        "rfp_metadata": {"rfp_id": "VARCHAR(64)"},
     }
     with engine.begin() as connection:
         for table, fields in additions.items():
