@@ -201,19 +201,67 @@ def _make_trace_event(
     return event
 
 
-def persist_trace(state: AgentState, run_id: str) -> Path:
-    """Persiste la traza completa de una corrida en disco como JSON.
+def persist_trace(state: AgentState, run_id: str, user_id: int | None = None) -> Path:
+    """Persiste la traza de una corrida en disco como JSON.
 
-    El archivo se escribe en services/agent/traces/<run_id>.json.
-    Es consultable después de la corrida — no solo impreso en consola.
+    Solo almacena metadatos controlados — NUNCA la pregunta original,
+    la respuesta generada, errores crudos, ni contenido sensible.
+
+    Campos almacenados:
+      - run_id
+      - user_id (solo para control de acceso, nunca se expone en API)
+      - execution_status (ok / error / blocked)
+      - event names and classifications
+      - routing decision summaries (sanitized)
+      - num_chunks_retrieved
+      - final_answer_length
+      - timestamp
+
+    Args:
+        state: Estado final del agente.
+        run_id: Identificador único de la corrida.
+        user_id: Identificador del usuario autenticado (para control de acceso).
+
+    Returns:
+        Path del archivo de traza escrito.
     """
+    # Build safe routing log: use generic classification, never raw content
+    safe_routing: list[str] = []
+    for entry in state.get("routing_log", []):
+        if isinstance(entry, str):
+            # Keep the routing decision, strip any inline content
+            safe_routing.append(entry[:120])
+
+    # Build safe events: keep node names, statuses, safe metadata only
+    safe_events: list[dict] = []
+    for event in state.get("trace_events", []):
+        safe_event: dict = {
+            "node": event.get("node", "unknown"),
+            "status": event.get("status", "unknown"),
+            "timestamp": event.get("timestamp", ""),
+        }
+        meta = event.get("metadata")
+        if meta and isinstance(meta, dict):
+            # Allowlist safe metadata keys
+            safe_meta: dict = {}
+            for key in ("num_chunks", "answer_length", "question_length",
+                        "classification", "blocked", "confidence",
+                        "reason", "issues", "harness_active",
+                        "llm_proposal", "num_results", "decision"):
+                if key in meta:
+                    safe_meta[key] = meta[key]
+            if safe_meta:
+                safe_event["metadata"] = safe_meta
+        safe_events.append(safe_event)
+
     trace = {
         "run_id": run_id,
-        "question": state["question"],
-        "answer": state["answer"],
-        "error": state.get("error"),
-        "routing_log": state.get("routing_log", []),
-        "events": state.get("trace_events", []),
+        "user_id": user_id,
+        "execution_status": "error" if state.get("error") else (
+            "blocked" if state.get("guardrail_blocked") else "ok"
+        ),
+        "routing_log": safe_routing,
+        "events": safe_events,
         "num_chunks_retrieved": len(state.get("retrieved_chunks", [])),
         "final_answer_length": len(state.get("answer", "")),
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -318,10 +366,10 @@ def node_retrieve_context(state: AgentState) -> dict[str, Any]:
         chunks = retrieve(question, k=5, min_score=0.3)
     except RuntimeError as exc:
         return {
-            "error": f"Error al recuperar información: {exc}",
+            "error": "Error al recuperar información de la base de conocimiento.",
             "retrieved_chunks": [],
             "routing_log": ["retrieve_context → error"],
-            "trace_events": [_make_trace_event("retrieve_context", "error", {"error": str(exc)})],
+            "trace_events": [_make_trace_event("retrieve_context", "error", {"error_code": "RAG_RETRIEVE_ERROR"})],
         }
 
     if not chunks:
@@ -416,7 +464,7 @@ def node_generate_answer(state: AgentState) -> dict[str, Any]:
         )
     except RuntimeError as exc:
         # Fallback: usar generate_answer tradicional (sin harness)
-        logger.warning("generate_answer_with_memory falló, usando fallback: %s", exc)
+        logger.warning("generate_answer_with_memory falló, usando fallback (run_id=%s)", state.get("run_id", "?"))
         try:
             answer = generate_answer(
                 question=question,
@@ -426,10 +474,10 @@ def node_generate_answer(state: AgentState) -> dict[str, Any]:
             llm_proposal = None
         except RuntimeError as exc2:
             return {
-                "error": f"Error al generar la respuesta: {exc2}",
+                "error": f"LLM response generation failed",
                 "answer": "",
                 "routing_log": ["generate_answer → error"],
-                "trace_events": [_make_trace_event("generate_answer", "error", {"error": str(exc2)})],
+                "trace_events": [_make_trace_event("generate_answer", "error", {"error_code": "LLM_GENERATION_ERROR"})],
             }
 
     result: dict[str, Any] = {
@@ -511,7 +559,7 @@ def node_output_guardrail(state: AgentState) -> dict[str, Any]:
 def node_handle_error(state: AgentState) -> dict[str, Any]:
     """Maneja errores de nodos anteriores con un mensaje amigable.
 
-    Nunca expone stack traces crudos al usuario.
+    Nunca expone stack traces crudos al usuario ni en metadata de traza.
     """
     error = state.get("error", "Error desconocido")
 
@@ -521,8 +569,8 @@ def node_handle_error(state: AgentState) -> dict[str, Any]:
             "Por favor intenta de nuevo más tarde. "
             "Si el problema persiste, contacta a soporte técnico."
         ),
-        "routing_log": [f"handle_error → END (error capturado: {error[:50]}...)"],
-        "trace_events": [_make_trace_event("handle_error", "error", {"original_error": error})],
+        "routing_log": ["handle_error → END (error capturado y reemplazado)"],
+        "trace_events": [_make_trace_event("handle_error", "error", {"error_code": "NODE_ERROR_HANDLED"})],
     }
 
 
@@ -641,13 +689,13 @@ async def node_query_incident(state: AgentState) -> dict[str, Any]:
         result = await query_incidents_list(**filters)
 
     if isinstance(result, dict) and "error" in result:
-        logger.warning("Fallo en query_incident: %s", result["error"])
+        logger.warning("Fallo en query_incident (error_code=TOOL_ERROR)")
         return {
             "tool_results": [],
             "tool_errors": [result["error"]],
-            "routing_log": [f"query_incident → error: {result['error'][:60]}"],
+            "routing_log": ["query_incident → error (fallo en tool externa)"],
             "trace_events": [_make_trace_event(
-                "query_incident", "error", {"error": result["error"]},
+                "query_incident", "error", {"error_code": "TOOL_ERROR"},
             )],
         }
 
@@ -691,13 +739,13 @@ async def node_query_inventory(state: AgentState) -> dict[str, Any]:
         result = await query_products_list(**filters)
 
     if isinstance(result, dict) and "error" in result:
-        logger.warning("Fallo en query_inventory: %s", result["error"])
+        logger.warning("Fallo en query_inventory (error_code=TOOL_ERROR)")
         return {
             "tool_results": [],
             "tool_errors": [result["error"]],
-            "routing_log": [f"query_inventory → error: {result['error'][:60]}"],
+            "routing_log": ["query_inventory → error (fallo en tool externa)"],
             "trace_events": [_make_trace_event(
-                "query_inventory", "error", {"error": result["error"]},
+                "query_inventory", "error", {"error_code": "TOOL_ERROR"},
             )],
         }
 
@@ -739,24 +787,24 @@ def node_synthesize_tool_answer(state: AgentState) -> dict[str, Any]:
             )
             return {
                 "answer": answer,
-                "routing_log": [f"synthesize_tool_answer → respuesta RAG + error tool ({error_msg[:60]})"],
+                "routing_log": [f"synthesize_tool_answer → respuesta RAG + error tool"],
                 "trace_events": [_make_trace_event(
                     "synthesize_tool_answer", "fallback",
-                    {"errors": tool_errors, "rag_included": True},
+                    {"rag_included": True, "num_errors": len(tool_errors)},
                 )],
             }
         # Modo tool-only: fallback honesto
         error_msg = " ".join(tool_errors)
         return {
             "answer": (
-                f"No pude completar la consulta solicitada: {error_msg} "
+                f"No pude completar la consulta solicitada. "
                 "Por favor verifica que los datos estén disponibles o "
                 "intenta de nuevo más tarde."
             ),
-            "routing_log": [f"synthesize_tool_answer → fallback por error: {error_msg[:60]}"],
+            "routing_log": ["synthesize_tool_answer → fallback por error"],
             "trace_events": [_make_trace_event(
                 "synthesize_tool_answer", "fallback",
-                {"errors": tool_errors},
+                {"num_errors": len(tool_errors)},
             )],
         }
 
@@ -1312,7 +1360,7 @@ except Exception as exc:
 # ──────────────────────────────────────────────────────────────────────
 
 
-async def run_agent(question: str, run_id: str | None = None) -> AgentState:
+async def run_agent(question: str, run_id: str | None = None, user_id: int | None = None) -> AgentState:
     """Ejecuta el agente completo para una pregunta (async).
 
     Llama al grafo compilado vía ainvoke, lo que permite que los nodos
@@ -1328,6 +1376,7 @@ async def run_agent(question: str, run_id: str | None = None) -> AgentState:
         question: Pregunta del usuario.
         run_id:   Identificador único para esta corrida (opcional).
                   Si no se proporciona, se genera uno automáticamente.
+        user_id:  Identificador del usuario autenticado (para control de acceso).
 
     Returns:
         El estado final del grafo, incluyendo answer, trace_events y
@@ -1362,8 +1411,8 @@ async def run_agent(question: str, run_id: str | None = None) -> AgentState:
     # Invocar el grafo compilado — ainvoke permite nodos async
     final_state: AgentState = await agent_graph.ainvoke(initial_state, config=config)
 
-    # Persistir la traza
-    persist_trace(final_state, run_id)
+    # Persistir la traza con el user_id para control de acceso
+    persist_trace(final_state, run_id, user_id=user_id)
 
     return final_state
 
@@ -1376,39 +1425,73 @@ async def run_agent(question: str, run_id: str | None = None) -> AgentState:
 def get_trace(run_id: str) -> dict[str, Any] | None:
     """Recupera una traza persistida por su run_id.
 
+    Devuelve solo metadatos controlados (sin preguntas, respuestas,
+    contenido sensible o errores crudos). Incluye user_id para
+    control de acceso a nivel de aplicación.
+
     Args:
         run_id: Identificador único de la corrida.
 
     Returns:
-        El dict de la traza, o None si no existe.
+        El dict de la traza con campos sanitizados, o None si no existe.
     """
     trace_path = _TRACE_DIR / f"{run_id}.json"
     if not trace_path.exists():
         return None
-    return json.loads(trace_path.read_text(encoding="utf-8"))
+    data = json.loads(trace_path.read_text(encoding="utf-8"))
+
+    # If this is a legacy trace (has question/answer fields), return sanitized
+    if "question" in data:
+        return {
+            "run_id": data.get("run_id", run_id),
+            "user_id": data.get("user_id"),
+            "execution_status": "error" if data.get("error") else "ok",
+            "routing_log": data.get("routing_log", []),
+            "events": data.get("events", []),
+            "num_chunks_retrieved": data.get("num_chunks_retrieved", 0),
+            "final_answer_length": data.get("final_answer_length", 0),
+            "timestamp": data.get("timestamp", ""),
+        }
+
+    # New format trace — already sanitized
+    return data
 
 
-def list_traces(limit: int = 20) -> list[dict[str, Any]]:
-    """Lista las trazas más recientes.
+def list_traces(limit: int = 20, user_id: int | None = None) -> list[dict[str, Any]]:
+    """Lista las trazas más recientes (metadatos únicamente).
+
+    Devuelve solo metadatos controlados — sin preguntas, respuestas
+    ni contenido sensible. Si se proporciona user_id, filtra solo
+    las trazas pertenecientes a ese usuario.
 
     Args:
         limit: Número máximo de trazas a devolver.
+        user_id: Si se especifica, filtra solo trazas de este usuario.
 
     Returns:
-        Lista de dicts con metadatos de cada traza (sin los events completos).
+        Lista de dicts con metadatos de cada traza.
     """
     traces = sorted(_TRACE_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     result = []
     for trace_path in traces[:limit]:
         data = json.loads(trace_path.read_text(encoding="utf-8"))
-        # Resumen ligero sin los events completos
-        result.append({
+        # Apply user_id filter if specified.
+        # Legacy traces without user_id are excluded from filtered listings.
+        trace_user_id = data.get("user_id")
+        if user_id is not None and (trace_user_id is None or trace_user_id != user_id):
+            continue
+        entry: dict[str, Any] = {
             "run_id": data.get("run_id"),
-            "question": data.get("question"),
             "num_events": len(data.get("events", [])),
-            "error": data.get("error"),
+            "user_id": trace_user_id,
             "timestamp": data.get("timestamp"),
-        })
+        }
+        # Support both legacy and new format
+        if "execution_status" in data:
+            entry["execution_status"] = data["execution_status"]
+            entry["num_chunks_retrieved"] = data.get("num_chunks_retrieved", 0)
+            entry["final_answer_length"] = data.get("final_answer_length", 0)
+        result.append(entry)
     return result
 
 

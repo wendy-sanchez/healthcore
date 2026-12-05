@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 import user_service
 from models import Role, User, UserCreate, UserOut, UserUpdate
-from security import get_current_user, hash_password
+from services.api.security import get_current_user, hash_password
 
 router = APIRouter(prefix="/users", tags=["users"])
 

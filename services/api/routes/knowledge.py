@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from data.pipelines.rag import query as rag_query
+from services.api.security import get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,10 @@ class QueryResponse(BaseModel):
 
 
 @router.post("/query", response_model=QueryResponse)
-def query_knowledge(req: QueryRequest) -> QueryResponse:
+def query_knowledge(
+    req: QueryRequest,
+    _user = Depends(get_current_user),
+) -> QueryResponse:
     """Answer a question using the HealthCore knowledge base (RAG).
 
     This endpoint delegates directly to ``data.pipelines.rag.query()`` —

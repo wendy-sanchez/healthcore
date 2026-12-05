@@ -1,17 +1,20 @@
-"""ChatSessionManager — Singleton gestor de sesiones de chat.
+"""ChatSessionManager â€” Singleton gestor de sesiones de chat.
 
 Orquesta el ciclo de vida de cada sesión:
   - Creación y recuperación de ChatSessionState
-  - Ejecución del agente LangGraph en modo streaming
-  - Publicación de tokens en el pub/sub de la sesión (SOLO tras validación)
+  - Ejecución del agente LangGraph en segundo plano (`agent_graph.ainvoke`)
+  - Generación completa -> validación -> transmisión
+  - Publicación de tokens en el pub/sub de la sesión, únicamente
+    después de su validación
   - Manejo de interrupciones (cancelación del stream y nuevo turno)
 
 Arquitectura:
   ChatSessionManager (singleton)
-    ├── sesiones: dict[session_id → ChatSessionState]
-    ├── hubs: dict[session_id → ChatSessionPubSub]
-    ├── tasks: dict[session_id → asyncio.Task]  # generación en curso
-    └── cancel_events: dict[session_id → asyncio.Event]  # señal de cancelación
+    +-- sesiones: dict[session_id --> ChatSessionState]
+    +-- hubs: dict[session_id --> ChatSessionPubSub]
+    +-- tasks: dict[session_id --> asyncio.Task]   # generación en curso
+    +-- cancel_events: dict[session_id --> asyncio.Event]  # señal de cancelación
+    +-- closing_sessions: set[str]  # sesiones en proceso de cierre
 """
 
 from __future__ import annotations
@@ -49,12 +52,14 @@ class ChatSessionManager:
     """Singleton que gestiona todas las sesiones de chat activas.
 
     Métodos públicos:
-      get_or_create_session(session_id, user_id) → ChatSessionState
-      subscribe(session_id, queue) → None
-      unsubscribe(session_id, queue) → None
-      handle_user_message(session_id, text) → None
-      handle_interrupt(session_id, new_input) → None
-      get_snapshot(session_id) → EventPayload
+      get_or_create_session(session_id, user_id) -> ChatSessionState
+      subscribe(session_id, queue) -> None
+      unsubscribe(session_id, queue) -> None
+      handle_user_message(session_id, text) -> None
+      handle_interrupt(session_id, new_input) -> None
+      stop_generation_only(session_id) -> None
+      get_snapshot(session_id) -> EventPayload
+      close_session(session_id) -> None
     """
 
     def __init__(self) -> None:
@@ -67,8 +72,12 @@ class ChatSessionManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # Señal de cancelación por sesión
         self._cancel_events: dict[str, asyncio.Event] = {}
+        # Sesiones que están siendo cerradas (evita nuevas generaciones)
+        self._closing_sessions: set[str] = set()
 
-    # ── Sesiones ─────────────────────────────────────────────────────
+    # -------------------------------------------------------------------------
+    # Sesiones
+    # -------------------------------------------------------------------------
 
     async def get_or_create_session(
         self,
@@ -82,10 +91,15 @@ class ChatSessionManager:
         sesión, lanza ``PermissionError``.
         """
         async with self._lock:
+            if session_id in self._closing_sessions:
+                raise RuntimeError("La sesión se está cerrando.")
+
             if session_id in self._sessions:
                 existing = self._sessions[session_id]
                 if existing.user_id != user_id:
-                    logger.warning("Acceso denegado: sesión pertenece a otro usuario")
+                    logger.warning(
+                        "Acceso denegado: sesión pertenece a otro usuario"
+                    )
                     raise PermissionError(
                         "Esta sesión pertenece a otro usuario."
                     )
@@ -97,9 +111,30 @@ class ChatSessionManager:
             )
             self._hubs[session_id] = ChatSessionPubSub(session_id)
             self._cancel_events[session_id] = asyncio.Event()
+            logger.info(
+                "Sesión creada: session_id=%s user_id=%s",
+                session_id,
+                user_id,
+            )
             return self._sessions[session_id]
 
-    # ── Pub/Sub ──────────────────────────────────────────────────────
+    async def _get_session(self, session_id: str) -> ChatSessionState:
+        """Retorna la sesión o lanza KeyError si no existe."""
+        async with self._lock:
+            if session_id not in self._sessions:
+                raise KeyError(f"Sesión no encontrada: {session_id}")
+            return self._sessions[session_id]
+
+    async def _get_hub(self, session_id: str) -> ChatSessionPubSub:
+        """Retorna el hub pub/sub de la sesión o lanza KeyError."""
+        async with self._lock:
+            if session_id not in self._hubs:
+                raise KeyError(f"Canal pub/sub no encontrado: {session_id}")
+            return self._hubs[session_id]
+
+    # -------------------------------------------------------------------------
+    # Pub/Sub
+    # -------------------------------------------------------------------------
 
     async def subscribe(
         self,
@@ -119,41 +154,40 @@ class ChatSessionManager:
         hub = await self._get_hub(session_id)
         await hub.unsubscribe(queue)
 
-    async def _get_hub(self, session_id: str) -> ChatSessionPubSub:
-        """Retorna el hub pub/sub de la sesión (lo crea si no existe)."""
-        async with self._lock:
-            if session_id not in self._hubs:
-                self._hubs[session_id] = ChatSessionPubSub(session_id)
-            return self._hubs[session_id]
-
-    # ── Mensajes de usuario ──────────────────────────────────────────
+    # -------------------------------------------------------------------------
+    # Mensajes de usuario
+    # -------------------------------------------------------------------------
 
     async def handle_user_message(
         self,
         session_id: str,
         text: str,
     ) -> None:
-        """Procesa un mensaje de usuario: lo guarda y arranca generación.
+        """Procesa un mensaje de usuario: lo guarda y arranca generación."""
+        if not text or not text.strip():
+            raise ValueError("El mensaje no puede estar vacío.")
 
-        Nota: La propiedad de la sesión se verifica en
-        ``get_or_create_session``, que es llamada al conectar el WebSocket.
-        """
         session = await self._get_session(session_id)
 
+        if session_id in self._closing_sessions:
+            raise RuntimeError("La sesión se está cerrando.")
+
         # Añadir el mensaje del usuario al historial
-        session.add_message(role="user", content=text, status="completed")
+        session.add_message(role="user", content=text.strip(), status="completed")
 
         # Arrancar la generación del asistente
         await self._start_generation(session_id)
 
-    # ── Interrupción ─────────────────────────────────────────────────
+    # -------------------------------------------------------------------------
+    # Interrupción
+    # -------------------------------------------------------------------------
 
     async def _cancel_generation(self, session_id: str) -> None:
         """Señaliza y espera la cancelación de la generación en curso.
 
         Compartido por ``handle_interrupt`` y ``stop_generation_only``.
 
-        NO modifica ``session.status`` ni el estado del mensaje — eso
+        NO modifica ``session.status`` ni el estado del mensaje â€” eso
         es responsabilidad del loop de generación o del caller, para
         evitar condiciones de carrera donde el handler externo y el
         task se pisen mutuamente.
@@ -164,13 +198,16 @@ class ChatSessionManager:
             cancel_event.set()
 
         # Publicar evento de interrupción (solo si hay mensaje activo)
-        session = await self._get_session(session_id)
-        current_msg_id = session.current_message_id
-        if current_msg_id:
-            hub = await self._get_hub(session_id)
-            await hub.publish(
-                make_generation_interrupted(session_id, current_msg_id)
-            )
+        try:
+            session = await self._get_session(session_id)
+            current_msg_id = session.current_message_id
+            if current_msg_id:
+                hub = await self._get_hub(session_id)
+                await hub.publish(
+                    make_generation_interrupted(session_id, current_msg_id)
+                )
+        except (KeyError, Exception) as exc:
+            logger.warning("Error al publicar interrupción: %s", exc)
 
         # Cancelar la tarea asyncio (fuerza CancelledError en el generador)
         task = self._tasks.get(session_id)
@@ -185,25 +222,28 @@ class ChatSessionManager:
         """Detiene la generación en curso sin arrancar un nuevo turno.
 
         A diferencia de ``handle_interrupt``, no añade un mensaje de
-        usuario al historial ni arranca nueva generación. Útil para el
+        usuario al historial ni arranca nueva generación. Ãštil para el
         botón "Stop" del frontend que solo quiere detener sin redirigir.
 
         El contenido parcial acumulado se preserva en el historial con
         status="interrupted".
         """
-        session = await self._get_session(session_id)
-
         await self._cancel_generation(session_id)
 
+        try:
+            session = await self._get_session(session_id)
+        except KeyError:
+            return
+
         session.current_message_id = None
-        # No se modifica session.status aquí — el task ya lo marcó
-        # antes de terminar o el cancel_handler lo hará.
         if session.status != "active":
             session.status = "active"
 
         cancel_event = self._cancel_events.get(session_id)
         if cancel_event:
             cancel_event.clear()
+
+        logger.info("Generación detenida (stop-only)")
 
     async def handle_interrupt(
         self,
@@ -219,14 +259,19 @@ class ChatSessionManager:
         Flujo:
           1. Señalizar cancelación (asyncio.Event).
           2. Publicar generation_interrupted.
-          3. Esperar a que la tarea anterior termine.
+          3. Marcar el mensaje parcial como "interrupted".
           4. Añadir el nuevo input del usuario al historial.
-          5. Resetear estado de cancelación.
+          5. Esperar a que la tarea anterior termine.
           6. Arrancar nuevo turno de generación.
         """
         session = await self._get_session(session_id)
 
         await self._cancel_generation(session_id)
+
+        # Marcar mensaje parcial como interrupted
+        current = session.get_current_message()
+        if current:
+            current.status = "interrupted"
 
         # Resetear estado para el nuevo turno
         session.current_message_id = None
@@ -242,14 +287,18 @@ class ChatSessionManager:
         # Arrancar nuevo turno
         await self._start_generation(session_id)
 
-    # ── Snapshot ─────────────────────────────────────────────────────
+    # -------------------------------------------------------------------------
+    # Snapshot
+    # -------------------------------------------------------------------------
 
     async def get_snapshot(self, session_id: str) -> EventPayload:
         """Retorna el evento session_snapshot con el historial completo."""
         session = await self._get_session(session_id)
         return make_session_snapshot(session)
 
-    # ── Generación (streaming) ───────────────────────────────────────
+    # -------------------------------------------------------------------------
+    # Generación (streaming)
+    # -------------------------------------------------------------------------
 
     async def _start_generation(self, session_id: str) -> None:
         """Arranca una tarea asíncrona que ejecuta el agente.
@@ -263,10 +312,9 @@ class ChatSessionManager:
         garantizando que nunca haya dos generaciones simultáneas para
         la misma sesión.
         """
-        # ── Cancelar tarea previa (fuera del lock) ───────────────────
+        # Cancelar tarea previa (fuera del lock)
         old_task = self._tasks.get(session_id)
         if old_task is not None and not old_task.done():
-            # Señalizar cancelación primero
             cancel_event = self._cancel_events.get(session_id)
             if cancel_event:
                 cancel_event.set()
@@ -275,20 +323,21 @@ class ChatSessionManager:
                 await old_task
             except (asyncio.CancelledError, Exception):
                 pass
-            # Limpiar señal para la nueva generación
             if cancel_event:
                 cancel_event.clear()
 
-        # ── Crear nueva generación ───────────────────────────────────
+        # Crear nueva generación
         session = await self._get_session(session_id)
 
-        assistant_msg = session.add_message(role="assistant", content="", status="streaming")
+        assistant_msg = session.add_message(
+            role="assistant", content="", status="streaming"
+        )
         session.current_message_id = assistant_msg.message_id
 
         task = asyncio.create_task(
-            self._run_agent_stream(session_id, assistant_msg.message_id)
+            self._run_agent_stream(session_id, assistant_msg.message_id),
+            name=f"chat-generation-{session_id}",
         )
-
         async with self._lock:
             self._tasks[session_id] = task
 
@@ -330,31 +379,19 @@ class ChatSessionManager:
                 return m
         return None
 
-    def _set_closing(self, session_id: str) -> bool:
-        """Marca la sesión como 'closing' para evitar nuevas generaciones.
-
-        Retorna ``True`` si la sesión no estaba ya en closing y pudo
-        marcarse, ``False`` si ya estaba closing/eliminada.
-        """
-        cancel_event = self._cancel_events.get(session_id)
-        if cancel_event is None:
-            return False
-        cancel_event.set()  # Evita que nuevas generaciones arranquen
-        return True
-
     async def _run_agent_stream(
         self,
         session_id: str,
         message_id: str,
     ) -> None:
-        """Ejecuta el agente: genera, valida, luego transmite.
+        """Ejecuta el agente: recupera contexto, genera, valida, transmite.
 
-        Flujo de seguridad (corrige el hole de Fase 1→Fase 2):
+        Flujo de seguridad:
           1. Recupera contexto RAG y hechos de memoria.
           2. Genera la respuesta COMPLETA del LLM (sin transmitir nada).
           3. Ejecuta output guardrail sobre la respuesta completa.
-          4. Si es válida → la transmite token por token al frontend.
-             Si no es válida → usa respuesta segura de fallback.
+          4. Si es válida -> la transmite token por token al frontend.
+             Si no es válida -> usa respuesta segura de fallback.
           5. Publica generation_completed SOLO tras validación.
           6. Ejecuta el grafo LangGraph (memoria, trazas) en segundo plano.
 
@@ -373,7 +410,7 @@ class ChatSessionManager:
         session = await self._get_session(session_id)
         hub = await self._get_hub(session_id)
 
-        # ── Obtener pregunta ─────────────────────────────────────────
+        # Obtener pregunta
         user_messages = [m for m in session.messages if m.role == "user"]
         if not user_messages:
             await hub.publish(
@@ -390,9 +427,9 @@ class ChatSessionManager:
         transmitted_fragments: list[str] = []
 
         try:
-            # ══════════════════════════════════════════════════════════
-            # FASE 1 — Recuperar contexto
-            # ══════════════════════════════════════════════════════════
+            # ==================================================================
+            # FASE 1 â€” Recuperar contexto
+            # ==================================================================
             chunks: list[dict] = []
             try:
                 loop = asyncio.get_running_loop()
@@ -401,7 +438,7 @@ class ChatSessionManager:
                     lambda: retrieve(question, k=5, min_score=0.3),
                 )
             except Exception:
-                logger.warning("Error en retrieve — continuando sin fragmentos")
+                logger.warning("Error en retrieve - continuando sin fragmentos")
 
             if not self._is_still_my_message(session_id, message_id):
                 return
@@ -413,6 +450,7 @@ class ChatSessionManager:
             memory_facts: list[dict] = []
             try:
                 from services.agent.memory.store import get_all_facts
+
                 facts = get_all_facts(user_id=session.user_id)
                 if facts:
                     memory_facts = [
@@ -425,9 +463,9 @@ class ChatSessionManager:
 
             system_instructions = build_system_prompt()
 
-            # ══════════════════════════════════════════════════════════
-            # FASE 2 — Generar respuesta COMPLETA (sin transmitir)
-            # ══════════════════════════════════════════════════════════
+            # ==================================================================
+            # FASE 2 â€” Generar respuesta COMPLETA (sin transmitir)
+            # ==================================================================
             generated_answer = ""
 
             if chunks:
@@ -464,9 +502,9 @@ class ChatSessionManager:
                     "tu equipo de compliance."
                 )
 
-            # ══════════════════════════════════════════════════════════
-            # FASE 3 — Validar con output guardrail (ANTES de transmitir)
-            # ══════════════════════════════════════════════════════════
+            # ==================================================================
+            # FASE 3 â€” Validar con output guardrail (ANTES de transmitir)
+            # ==================================================================
             validation = validate_output(generated_answer)
 
             if validation.valid:
@@ -478,9 +516,9 @@ class ChatSessionManager:
                     len(validation.issues),
                 )
 
-            # ══════════════════════════════════════════════════════════
-            # FASE 4 — Transmitir respuesta validada al frontend
-            # ══════════════════════════════════════════════════════════
+            # ==================================================================
+            # FASE 4 â€” Transmitir respuesta validada al frontend
+            # ==================================================================
             if not self._is_still_my_message(session_id, message_id):
                 return
             if cancel_event and cancel_event.is_set():
@@ -501,7 +539,7 @@ class ChatSessionManager:
                 if cancel_event and cancel_event.is_set():
                     was_cancelled = True
                     break
-                fragment = validated_answer[i:i + chunk_size]
+                fragment = validated_answer[i : i + chunk_size]
                 sequence += 1
                 await hub.publish(
                     make_token_chunk(session_id, fragment, sequence, message_id)
@@ -509,9 +547,7 @@ class ChatSessionManager:
                 transmitted_fragments.append(fragment)
                 await asyncio.sleep(0)
 
-            # ── Actualizar historial ─────────────────────────────────
-            # Solo lo que realmente se transmitió (o la respuesta completa
-            # si no hubo cancelación)
+            # Actualizar historial
             if was_cancelled or (cancel_event and cancel_event.is_set()):
                 was_cancelled = True
                 actual_content = "".join(transmitted_fragments)
@@ -521,21 +557,20 @@ class ChatSessionManager:
                     my_msg.status = "interrupted"
                 return
 
-            # Todo se transmitió correctamente — marcar como completed
+            # Todo se transmitió correctamente â€” marcar como completed
             my_msg = self._get_my_message(session_id, message_id)
             if my_msg:
                 my_msg.content = validated_answer
                 my_msg.status = "completed"
 
-            # ── Publicar completion SOLO tras validación y transmisión ──
-            # Verificar una última vez que seguimos siendo los propietarios
+            # Publicar completion SOLO tras validación y transmisión
             if not self._is_still_my_message(session_id, message_id):
                 return
             await hub.publish(make_generation_completed(session_id, message_id))
 
-            # ══════════════════════════════════════════════════════════
-            # FASE 5 — Grafo LangGraph (memoria + trazas, en segundo plano)
-            # ══════════════════════════════════════════════════════════
+            # ==================================================================
+            # FASE 5 â€” Grafo LangGraph (memoria + trazas, en segundo plano)
+            # ==================================================================
             try:
                 config = {"configurable": {"thread_id": session_id}}
                 initial_state = build_initial_state(question, run_id=session_id)
@@ -543,7 +578,9 @@ class ChatSessionManager:
                 initial_state["retrieved_chunks"] = chunks
                 await agent_graph.ainvoke(initial_state, config=config)
             except Exception:
-                logger.warning("Fase 5 (grafo) falló — respuesta ya entregada")
+                logger.warning(
+                    "Fase 5 (grafo) falló - respuesta ya entregada"
+                )
 
         except asyncio.CancelledError:
             actual_content = "".join(transmitted_fragments)
@@ -553,7 +590,9 @@ class ChatSessionManager:
                 my_msg.status = "interrupted"
             raise
         except Exception:
-            logger.warning("Error en generación — respuesta segura aplicada")
+            logger.warning(
+                "Error en generación - respuesta segura aplicada"
+            )
             await hub.publish(
                 make_error(
                     session_id,
@@ -565,32 +604,28 @@ class ChatSessionManager:
             if my_msg:
                 my_msg.content = actual_content
                 my_msg.status = "interrupted"
-    # ── Helpers internos ─────────────────────────────────────────────
 
-    async def _get_session(self, session_id: str) -> ChatSessionState:
-        """Retorna la sesión o lanza KeyError si no existe."""
-        async with self._lock:
-            if session_id not in self._sessions:
-                raise KeyError(f"Sesión no encontrada: {session_id}")
-            return self._sessions[session_id]
+    # -------------------------------------------------------------------------
+    # Cierre de sesión
+    # -------------------------------------------------------------------------
 
     async def close_session(self, session_id: str) -> None:
         """Cierra una sesión y cancela su generación en curso.
 
         Previene nuevas generaciones durante el cierre (señalizando
-        cancel_event antes de esperar la tarea). Después de que la
-        tarea termina, elimina todos los recursos asociados bajo el
-        lock para que ninguna operación concurrente pueda publicar
-        eventos después del cierre.
+        cancel_event y marcar en closing_sessions antes de esperar la
+        tarea). Después de que la tarea termina, elimina todos los
+        recursos asociados bajo el lock para que ninguna operación
+        concurrente pueda publicar eventos después del cierre.
         """
-        # Marcar la sesión como en cierre — nuevas generaciones no
-        # podrán arrancar porque cancel_event ya está set
+        # Marcar la sesión como en cierre
         cancel_event = self._cancel_events.get(session_id)
         if cancel_event:
             cancel_event.set()
 
-        # Esperar la tarea FUERA del lock (no bloquear otros accesos
-        # mientras la tarea termina)
+        self._closing_sessions.add(session_id)
+
+        # Esperar la tarea FUERA del lock
         task = self._tasks.get(session_id)
         if task is not None and not task.done():
             task.cancel()
@@ -605,9 +640,14 @@ class ChatSessionManager:
             self._sessions.pop(session_id, None)
             self._hubs.pop(session_id, None)
             self._cancel_events.pop(session_id, None)
+            self._closing_sessions.discard(session_id)
+
+        logger.info("Sesión cerrada")
 
 
-# ── Singleton ────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# Singleton
+# ---------------------------------------------------------------------------
 
 _instance: ChatSessionManager | None = None
 

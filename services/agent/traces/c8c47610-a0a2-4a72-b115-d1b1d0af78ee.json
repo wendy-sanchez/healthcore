@@ -1,0 +1,34 @@
+{
+  "run_id": "c8c47610-a0a2-4a72-b115-d1b1d0af78ee",
+  "question": "test",
+  "answer": "I specialise in HealthCore compliance and policies — HIPAA, UK GDPR, internal procedures, and clinical protocols. That question doesn't seem to relate to those topics. Please ask a question about compliance, policies, or HealthCore operations.",
+  "error": null,
+  "routing_log": [
+    "receive_question → classify_query (pregunta válida)",
+    "input_guardrail → BLOCKED (out_of_domain)"
+  ],
+  "events": [
+    {
+      "node": "receive_question",
+      "status": "ok",
+      "timestamp": "2026-12-01T15:55:45.114356+00:00",
+      "metadata": {
+        "question_length": 4
+      }
+    },
+    {
+      "node": "input_guardrail",
+      "status": "blocked",
+      "timestamp": "2026-12-01T15:55:45.129754+00:00",
+      "metadata": {
+        "classification": "out_of_domain",
+        "blocked": true,
+        "confidence": 0.7,
+        "reason": "Input does not match any HealthCore domain pattern, jailbreak, personal task, or small talk classification."
+      }
+    }
+  ],
+  "num_chunks_retrieved": 0,
+  "final_answer_length": 243,
+  "timestamp": "2026-12-01T15:55:45.130910+00:00"
+}
