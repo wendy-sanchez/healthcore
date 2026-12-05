@@ -54,8 +54,8 @@ class TestHarness:
         assert isinstance(sp, str)
         assert len(sp) > 500
         assert "Identity" in sp or "HealthCore" in sp
-        assert "HIPAA" in sp
-        assert "GDPR" in sp
+        assert "compliance" in sp
+        assert "internal policies" in sp
 
     def test_system_prompt_includes_header(self):
         """El prompt arranca con la cabecera de identidad."""

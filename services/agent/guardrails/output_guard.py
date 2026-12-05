@@ -220,8 +220,13 @@ def validate_output(output: str) -> OutputValidationResult:
             "I'm unable to provide that information. "
             "Please ask a compliance-related question about HealthCore policies."
         )
+    elif any(i["type"] == "output_too_long" for i in all_issues):
+        safe = (
+            "The generated response exceeded the maximum allowed length. "
+            "Please narrow your question or request a summary."
+        )
     else:
-        safe = output  # format issues only
+        safe = output  # format issues only (empty, too short)
 
     return OutputValidationResult(
         valid=False,
