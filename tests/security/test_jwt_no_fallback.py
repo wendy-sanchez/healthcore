@@ -6,10 +6,15 @@ Verifica que:
 """
 
 import os
+from pathlib import Path
+
 import pytest
 
-CHAT_WS_PATH = "/workspaces/healthcore/services/api/routes/chat_ws.py"
-SECURITY_PATH = "/workspaces/healthcore/services/api/security.py"
+# Resolve repository root dynamically from this file's location
+# tests/security/test_jwt_no_fallback.py -> tests/ -> repo root
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+CHAT_WS_PATH = str(_REPO_ROOT / "services/api/routes/chat_ws.py")
+SECURITY_PATH = str(_REPO_ROOT / "services/api/security.py")
 
 
 def test_jwt_secret_no_hardcoded_fallback():

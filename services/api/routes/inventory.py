@@ -35,7 +35,7 @@ from schemas import (
     DirectStockAttempt,
     StockReconciliation,
 )
-from security import get_current_user
+from services.api.security import get_current_user
 
 logger = logging.getLogger(__name__)
 

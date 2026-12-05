@@ -120,7 +120,7 @@ def check_leaked_instructions(output: str) -> list[dict[str, str]]:
         if re.search(pattern, output, re.IGNORECASE):
             issues.append({
                 "type": "leaked_instruction",
-                "detail": f"Output contains leaked instruction pattern: '{pattern[:50]}'",
+                "detail": "Output contains leaked internal instruction pattern (masked).",
             })
 
     return issues
@@ -147,7 +147,7 @@ def check_sensitive_data(output: str) -> list[dict[str, str]]:
         if re.search(pattern, output, re.IGNORECASE):
             issues.append({
                 "type": "confidential_terms",
-                "detail": f"Output may contain confidential terms: '{pattern[:50]}'",
+                "detail": "Output may contain confidential commercial terms (masked).",
             })
 
     return issues

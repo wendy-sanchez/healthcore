@@ -6,8 +6,12 @@ Verifica que docker-compose.yml tiene configurado:
 """
 
 import os
+from pathlib import Path
 
-DOCKER_COMPOSE_PATH = "/workspaces/healthcore/docker-compose.yml"
+# Resolve repository root dynamically from this file's location
+# tests/security/test_redis_config.py -> tests/ -> repo root
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DOCKER_COMPOSE_PATH = str(_REPO_ROOT / "docker-compose.yml")
 
 
 def test_redis_requirepass_configured():

@@ -2,10 +2,15 @@
 
 import os
 import stat
+from pathlib import Path
+
 import pytest
 
-ENV_PATH = "/workspaces/healthcore/.env"
-PROJECT_ROOT = "/workspaces/healthcore"
+# Resolve repository root dynamically from this file's location
+# tests/security/test_env_permissions.py -> tests/ -> repo root
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+ENV_PATH = str(_REPO_ROOT / ".env")
+PROJECT_ROOT = str(_REPO_ROOT)
 
 
 def test_env_file_not_world_readable():

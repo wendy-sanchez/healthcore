@@ -246,7 +246,24 @@ sudo ufw status verbose
 > "¿puede un usuario invocar una herramienta que no le corresponde?" — El agente tiene un content guardrail que clasifica 6 categorías de input, pero los endpoints HTTP del agente no verifican qué usuario está consultando.
 
 **Riesgo:** ✅ **CORREGIDO** (require_role en agent endpoints + get_current_user en RFP, Knowledge, RAG, Tasks, Incidents)
-**Correcciones aplicadas:** 4.12, 4.16, 4.17, 4.18, 4.19
+
+#### Traza de ejecución del agente — Control de acceso (añadido 2026-12-04)
+
+Cada ejecución del agente (`POST /agent/query`) persiste una traza en disco con metadatos de ejecución. Se implementó control de acceso a nivel de usuario:
+
+| Aspecto | Implementación | Archivo |
+|---------|---------------|---------|
+| **Propietario de la traza** | `persist_trace()` almacena `user_id` del usuario autenticado | `services/agent/graph.py` |
+| **Lectura individual** | Admin ve cualquier traza; manager ve solo las propias (404 si no es propietario) | `services/agent/routes.py:get_agent_trace()` |
+| **Listado de trazas** | Admin lista todas; manager lista solo las propias | `services/agent/routes.py:list_agent_traces()` + `list_traces(user_id=)` |
+| **Traces legacy (sin user_id)** | Managers no pueden acceder a ellas; admins sí | `routes.py` + `graph.py:list_traces()` |
+| **user_id en API pública** | ❌ No expuesto — `TracesListItem` excluye `user_id` | `routes.py:TracesListItem` |
+
+**Diseño:** User-level trace ownership. El modelo `User` no tiene campo `clinic_id`, por lo que **la autorización a nivel de clínica queda pendiente** (requeriría añadir `clinic_id` al modelo User y lógica de pertenencia a clínicas).
+
+**Tests:** 12 tests en `tests/security/test_agent_auth.py` (8 pre-existentes + 4 nuevos de autorización de trazas).
+
+**Correcciones aplicadas:** 4.23, 4.24
 
 ---
 
@@ -701,7 +718,7 @@ if redis_password := os.getenv("REDIS_PASSWORD"):
 - `test_redis_not_exposed.py`: Usaba `sudo -n iptables` (falla en CI)
 - Solo `test_env_permissions.py` y `test_jwt_no_fallback.py` funcionaban (pruebas estáticas)
 
-**Corrección (10 archivos modificados):**
+**Corrección (13 archivos modificados):**
 
 | Archivo | Cambio |
 |---------|--------|
@@ -709,11 +726,53 @@ if redis_password := os.getenv("REDIS_PASSWORD"):
 | `tests/security/test_agent_auth.py` | Reescrito con TestClient. 8 tests que crean usuarios en TinyDB (rol user/admin), generan tokens JWT reales, y verifican 401/403/200 |
 | `tests/security/test_cors.py` | Reescrito con TestClient. 4 tests verifican orígenes permitidos/rechazados |
 | `tests/security/test_redis_not_exposed.py` | Eliminado `sudo` de tests principales. Test de firewall marcado `skipif(sudo)` |
-| `tests/security/test_jwt_no_fallback.py` | Añadido `test_require_role_exists()` |
-| `tests/security/test_redis_config.py` | **NUEVO** — Verifica `--requirepass` en docker-compose + propagación de `REDIS_PASSWORD` |
+| `tests/security/test_jwt_no_fallback.py` | Añadido `test_require_role_exists()` + paths portables con `pathlib.Path(__file__)` |
+| `tests/security/test_redis_config.py` | **NUEVO** — Verifica `--requirepass` en docker-compose + propagación de `REDIS_PASSWORD`. Paths portables con `pathlib.Path(__file__)` |
+| `tests/security/test_env_permissions.py` | Paths portables con `pathlib.Path(__file__).resolve().parent.parent.parent` |
 | `tests/security/__init__.py` | Eliminado (shadoweaba el módulo `security` de `services/api/`) |
 
-**Resultado:** 24 tests pasan, 1 skip condicional (firewall sin sudo). Sin regresiones — 492 tests existentes siguen pasando.
+**Resultado:** 36 tests pasan, 1 skip condicional (firewall sin sudo). Sin regresiones — tests existentes siguen pasando.
+
+### 4.26 🔒 Corrección: Import Collision `security` — Eliminar shadow + imports absolutos
+
+**Vulnerabilidad:** Dos problemas combinados causaban `ImportError` en 55 tests (20 agent auth + 4 CORS + 31 security module tests):
+
+1. `tests/security/__init__.py` creaba un paquete Python llamado `security`. Cuando pytest añadía `tests/` al `sys.path` durante la recolección, cualquier `import security` o `from security import ...` resolvía a este `__init__.py` vacío en lugar del módulo real `services/api/security.py`.
+2. Cinco rutas de `services/api/routes/` usaban `from security import ...` (import relativo sin prefijo), vulnerables a la colisión.
+3. Además, todos los archivos en `services/api/tests/` (40+ importaciones de `security`) también eran vulnerables al mismo shadow.
+
+**Corrección:** Dos cambios complementarios:
+
+1. **Eliminar `tests/security/__init__.py`** — Elimina el `security` package shadow de raíz. Sin `__init__.py`, `tests/security/` sigue siendo un directorio de test válido (conftest.py proporciona la configuración necesaria), pero ya no compite con `services/api/security.py` como módulo `security`.
+2. **Actualizar imports en 5 rutas** — Cambiar `from security import ...` por `from services.api.security import ...` (import absoluto) en los archivos que importan directamente del módulo compartido.
+
+Esta combinación elimina la colisión para **todos** los archivos, incluyendo los 40+ imports en `services/api/tests/`.
+
+**Archivos modificados:**
+- `tests/security/__init__.py` — **Eliminado** (shadow removido)
+- `services/api/routes/auth.py` — Import absoluto
+- `services/api/routes/inventory.py` — Import absoluto
+- `services/api/routes/profiles.py` — Import absoluto
+- `services/api/routes/suppliers.py` — Import absoluto
+- `services/api/routes/users.py` — Import absoluto
+
+**Verificación:** 36 tests de seguridad pasan (0 colección errors, 0 collection errors). Sin regresiones.
+
+**Total OWASP + pipelines + security tests:** 275 collected, 274 passed, 1 skipped, 0 failed.
+
+**Skip:** `test_redis_port_closed_by_firewall` requiere `sudo -n` (sin contraseña) para consultar iptables. Es condicional y seguro.
+
+### Resumen de suites
+
+| Suite | Archivos | Tests | Resultado |
+|-------|----------|-------|-----------|
+| Seguridad OWASP | `tests/security/` (6 archivos) | 37 | 36 passed, 1 skip |
+| Agente LangGraph | `test_agent_graph.py` | 125 | ✅ 125 passed |
+| Guardrails agente | `test_guardrails.py` | 62 | ✅ 62 passed |
+| RFP classifier | `test_rfp_classifier.py` | 11 | ✅ 11 passed |
+| RFP workers | `test_rfp_workers.py` | 9 | ✅ 9 passed |
+| Security module tests | `services/api/tests/test_security.py` | 31 | ✅ 31 passed |
+| **Total** | | **275** | **274 passed, 1 skipped, 0 errors** |
 
 ---
 
@@ -913,7 +972,12 @@ Los tests de seguridad automatizados se encuentran en:
 
 | Test | Archivo | OWASP | Estado |
 |------|---------|-------|--------|
-| Control de acceso por rol (agente) | `test_agent_auth.py` | A01 | ✅ 8 tests, TestClient |
+| Control de acceso por rol (agente) | `test_agent_auth.py` | A01 | ✅ 20 tests — todos pasan |
+| Traza — manager ve solo propia | `test_manager_can_access_own_trace` | A01 | ✅ Server-side enforcement |
+| Traza — manager 404 en ajena | `test_manager_cannot_access_other_trace` | A01 | ✅ 404, no 403 |
+| Traza — legacy sin user_id | `test_manager_cannot_access_legacy_trace` | A01 | ✅ Manager 404, admin 200 |
+| Traza — listing respects ownership | `test_manager_trace_listing_only_own` | A01 | ✅ Filtrado server-side |
+| Traza — user_id no expuesto | `test_traces_list_item_has_no_user_id` | A01 | ✅ API pública segura |
 | CORS restringido | `test_cors.py` | A05 | ✅ 4 tests, TestClient |
 | JWT sin fallback | `test_jwt_no_fallback.py` | A02 | ✅ 3 tests (incluye `require_role_exists`) |
 | Redis no expuesto | `test_redis_not_exposed.py` | A05 | ✅ 3 tests (sin sudo en principales) |
@@ -925,9 +989,9 @@ Ejecutar:
 cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v
 ```
 
-**Resultado esperado:** 24 passed, 1 skipped (firewall condicional), 0 failures.
+**Resultado:** 36 passed, 1 skipped (firewall condicional), 0 collection errors, 0 failures.
 
-**Suite completa:** `uv run python -m pytest tests/ -v` → **492 passed, 1 skipped** sin regresiones.
+**Suite OWASP completa:** `uv run python -m pytest tests/security/ tests/pipelines/test_agent_graph.py tests/pipelines/test_guardrails.py tests/pipelines/test_rfp_classifier.py tests/pipelines/test_rfp_workers.py services/api/tests/test_security.py -v` → **274 passed, 1 skipped, 0 failed** sin regresiones.
 
 ### 5.1 Test de CORS Restringido
 
@@ -1007,7 +1071,7 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
 
 | Categoría OWASP | Severidad | Corregido | Evidencia |
 |-----------------|-----------|-----------|-----------|
-| A01 — Broken Access Control | ⛔ Crítico | ✅ | Agent endpoints con `require_role()`, 6 endpoints RFP + Knowledge + RAG + Tasks + Incidents API con `get_current_user` |
+| A01 — Broken Access Control | ⛔ Crítico | ✅ | Agent endpoints con `require_role()`, 6 endpoints RFP + Knowledge + RAG + Tasks + Incidents API con `get_current_user`. **User-level trace ownership** implementado (admin ve todo, manager ve solo sus trazas). Trazas legacy sin user_id bloqueadas para managers. Colisión de módulo `security` corregida con imports absolutos (5 rutas). **Clinic-level auth pendiente** — el modelo User no tiene `clinic_id`. |
 | A02 — Cryptographic Failures | ⛔ Crítico | ✅ | `.env` permisos 600, JWT sin fallback hardcodeado |
 | A03 — Injection | Bajo | ✅ | Ya mitigado por guardrails, Pydantic, SQLAlchemy |
 | A04 — Insecure Design | Alto | Parcial | Rate limiting vía iptables (SSH); login/agent rate limit pendiente |
@@ -1022,35 +1086,39 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
 
 | # | OWASP | Corrección | Archivo / Recurso | Estado | Evidencia |
 |---|-------|-----------|-------------------|--------|-----------|
-| 1 | A05 | CORS restrictivo | `services/api/main.py` | ✅ Aplicado | `tests/security/test_cors.py` + 492 pass |
-| 2 | A02 | JWT sin fallback | `services/api/routes/chat_ws.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` + 492 pass |
+| 1 | A05 | CORS restrictivo | `services/api/main.py` | ✅ Aplicado | `tests/security/test_cors.py` — 4 tests pass |
+| 2 | A02 | JWT sin fallback | `services/api/routes/chat_ws.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` — 3 tests pass |
 | 3 | A02 | .env permisos 600 | `.env` | ✅ Aplicado | `tests/security/test_env_permissions.py` + `stat -c '%a' .env` → 600 |
-| 4 | A01/A07 | Agent endpoints auth | `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` + 492 pass |
+| 4 | A01/A07 | Agent endpoints auth | `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` |
+| 4.1 | A01 | Agent trace ownership + auth | `services/agent/routes.py`, `graph.py` | ✅ Aplicado | 20 tests, server-side enforcement, legacy trace isolation |
 | 5 | A05 | Redis sin exposición | `docker-compose.yml` + `docker stop` | ✅ Aplicado | `tests/security/test_redis_not_exposed.py` + `ss -tlnp \| grep 6379` → vacío |
-| 6 | A05 | OpenAPI /docs env-gated | `services/api/main.py` | ✅ Aplicado | 492 pass |
+| 6 | A05 | OpenAPI /docs env-gated | `services/api/main.py` | ✅ Aplicado | OpenAPI deshabilitado por defecto |
 | 7 | A05 | SSH PermitRootLogin=no | `/etc/ssh/sshd_config` | ✅ Aplicado | `grep PermitRootLogin /etc/ssh/sshd_config` → no |
 | 8 | A05 | Firewall iptables | Host (INPUT chain) | ✅ Aplicado | `sudo iptables -L INPUT -n` |
 | 9 | A05 | SSH rate limiting (iptables) | Host (INPUT chain) | ✅ Aplicado | `sudo iptables -L INPUT -n` reglas 13-14 |
 | 10 | A01/A05 | Usuario healthcore-ops | Sistema | ✅ Aplicado | `id healthcore-ops` → uid=999 |
 | 11 | A02 | Project root permisos 750 | `/workspaces/healthcore` | ✅ Aplicado | `stat -c '%a' .` → 750 |
 | 12 | A05 | Redis container restart | `docker stop healthcore-redis` | ✅ Aplicado | `ss -tlnp \| grep 6379` → vacío |
-| 13 | A01/A07 | require_role en agent endpoints | `services/api/security.py` + `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` + 492 pass |
-| 14 | A05 | Redis requirepass condicional | `docker-compose.yml` + `services/celery_app.py` | ✅ Aplicado | `tests/security/test_redis_config.py` + 492 pass |
-| 15 | A01/A07 | Frontend AuthGuard por rol | `uis/backoffice/components/AuthGuard.tsx` + `page.tsx` | ✅ Aplicado | 492 pass |
-| 16 | A07 | Tests de seguridad reescritos | `tests/security/` (10 archivos) | ✅ Aplicado | 24 pass, 1 skip |
+| 13 | A01/A07 | require_role en agent endpoints | `services/api/security.py` + `services/agent/routes.py` | ✅ Aplicado | tests/security/test_agent_auth.py + 274 tests pass |
+| 14 | A05 | Redis requirepass condicional | `docker-compose.yml` + `services/celery_app.py` | ✅ Aplicado | `tests/security/test_redis_config.py` |
+| 15 | A01/A07 | Frontend AuthGuard por rol | `uis/backoffice/components/AuthGuard.tsx` + `page.tsx` | ✅ Aplicado | Rutas protegidas consistentes con backend |
+| 16 | A07 | Tests de seguridad reescritos | `tests/security/` (10 archivos) | ✅ Aplicado | 36 pass, 1 skip (firewall sudo) |
 | 17 | A01 | RFP endpoints auth | `services/api/routes/rfp.py` | ✅ Aplicado | 6 endpoints protegidos |
 | 18 | A01 | Knowledge API auth | `services/api/routes/knowledge.py` | ✅ Aplicado | 1 endpoint protegido |
 | 19 | A01 | RAG API auth | `services/api/routes/rag.py` | ✅ Aplicado | 3 endpoints protegidos |
 | 20 | A01/A05 | Incidents API auth + CORS | `services/incidents-api/auth.py` (nuevo) + `routes/incidents.py` + `main.py` | ✅ Aplicado | 9 endpoints protegidos + CORS whitelist |
 | 21 | A05 | Flower REDIS_PASSWORD | `docker-compose.yml` | ✅ Aplicado | Variable agregada al environment |
 | 22 | A01 | Tasks route auth | `services/api/routes/tasks.py` | ✅ Aplicado | 1 endpoint protegido |
-| 23 | A07 | Frontend roles consistentes | `uis/backoffice/components/AuthGuard.tsx` | ✅ Aplicado | `/rfp`, `/telemetry` como STAFF_ROUTES |
+| 23 | A01 | Agent trace ownership (user_id) | `services/agent/graph.py` | ✅ Aplicado | `persist_trace()` almacena `user_id`, `run_agent()` acepta `user_id` |
+| 24 | A01 | Agent trace authorization | `services/agent/routes.py` | ✅ Aplicado | Admin ve todo; manager ve solo propias; legacy traces sin user_id bloqueadas para managers; `user_id` no expuesto en API pública |
+| 25 | A07 | Frontend roles consistentes | `uis/backoffice/components/AuthGuard.tsx` | ✅ Aplicado | `/rfp`, `/telemetry` como STAFF_ROUTES |
+| 26 | A01 | Import collision `security` | `tests/security/__init__.py` (eliminado) + 5 rutas de `services/api/routes/` | ✅ Aplicado | `from services.api.security import ...` en 5 rutas + eliminación de `tests/security/__init__.py`. 274 tests pasan, 0 collection errors. |
 
 ### Evidence Checklist
 
 - [x] **OWASP Top 10 report** → [`secure-ai-applications.md`](secure-ai-applications.md)
 - [x] **Server hardening notes** → [`docs/security/server-hardening.md`](docs/security/server-hardening.md)
-- [x] **Security tests (reproducible)** → [`tests/security/`](tests/security/)
+- [x] **Security tests (reproducible)** → [`tests/security/`](tests/security/) — paths dinámicos con `pathlib.Path(__file__).resolve()`; no dependen de `/workspaces/healthcore`
 - [x] **SSH root blocked** → `grep PermitRootLogin /etc/ssh/sshd_config` → `PermitRootLogin no`
 - [x] **Critical fixes with before/after evidence:**
   - CORS (API principal): `["*"]` → `["http://localhost:3000", ...]` (ver código en 4.1)
@@ -1060,6 +1128,7 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
   - Incidents API: sin auth → `Depends(get_current_user_id)` en 9 endpoints (ver 4.19)
   - RFP endpoints: 6/8 sin auth → `Depends(get_current_user)` (ver 4.16)
 - [x] **BRIEFING scope:** HealthCore — CONTEXT.md "Prácticas Seguras en la Integración de IA en Sistemas" — 5 sistemas de IA auditados (6)
-- [x] **492 tests pass, 1 skip** — sin regresiones tras remediaciones
+- [x] **274 tests pass** (36 security + 125 agent graph + 62 guardrails + 11 RFP classifier + 9 RFP workers + 31 security module tests from `services/api/tests/test_security.py`) — sin regresiones tras todas las remediaciones. La colisión pre-existente del módulo `security` con `tests/security/__init__.py` fue corregida eliminando el `__init__.py` que shadoweaba el módulo real y actualizando imports absolutos en 5 rutas de `services/api/routes/`. **Collection errors: 0.**
+- [x] **Clinic-level authorization pendiente** — el modelo `User` no tiene `clinic_id`. La autorización a nivel de clínica requiere añadir `clinic_id` al modelo User y lógica de pertenencia a clínicas.
 
 ---

@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from services.agent.graph import run_agent, get_trace, list_traces
+from services.api.rate_limiter import check_rate_limit
 from services.api.security import get_current_user, require_role
 
 logger = logging.getLogger(__name__)
@@ -62,9 +63,7 @@ class QueryResponse(BaseModel):
 
 class TraceResponse(BaseModel):
     run_id: str
-    question: str
-    answer: str
-    error: str | None = None
+    execution_status: str = ""
     routing_log: list[str] = []
     events: list[dict] = []
     num_chunks_retrieved: int = 0
@@ -73,9 +72,8 @@ class TraceResponse(BaseModel):
 
 class TracesListItem(BaseModel):
     run_id: str
-    question: str
     num_events: int
-    error: str | None = None
+    execution_status: str | None = None
     timestamp: str = ""
 
 
@@ -89,6 +87,7 @@ class TracesListResponse(BaseModel):
 @router.post("/query", response_model=QueryResponse)
 async def agent_query(
     req: QueryRequest,
+    request: Request,
     current_user = Depends(require_role("admin", "manager")),
 ) -> QueryResponse:
     """Ejecuta el agente de soporte LangGraph para responder una pregunta.
@@ -102,13 +101,23 @@ async def agent_query(
     El endpoint no contiene lógica de negocio — solo invoca el grafo.
     Si el grafo falla en cualquier nodo, responde con un mensaje de error claro.
     """
+    # Rate limiting por usuario para prevenir abuso del agente
+    if not check_rate_limit(current_user.email):
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiadas solicitudes. Intenta de nuevo más tarde.",
+        )
+
     import uuid
     run_id = str(uuid.uuid4())
 
     try:
-        final_state = await run_agent(question=req.question, run_id=run_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        final_state = await run_agent(question=req.question, run_id=run_id, user_id=current_user.id)
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail="La pregunta no cumple con el formato requerido.",
+        ) from None
     except RuntimeError:
         raise HTTPException(
             status_code=503,
@@ -142,13 +151,16 @@ def get_agent_trace(
     """Recupera la traza completa de una corrida del agente.
 
     La traza incluye:
-      - La pregunta original.
-      - La respuesta final.
       - Los eventos de cada nodo ejecutado (en orden).
       - El log de enrutamiento (decisiones en cada bifurcación).
-      - Errores si los hubo.
+      - Metadados de control (sin contenido sensible).
 
-    Útil para debugging, auditoría y evaluación del comportamiento del agente.
+    **Control de acceso:**
+      - Admin: puede ver cualquier traza.
+      - Manager: solo puede ver sus propias trazas.
+
+    Si la traza no existe o el usuario no tiene permiso, se devuelve 404
+    (no 403) para evitar enumeración de run_ids.
     """
     trace = get_trace(run_id)
     if trace is None:
@@ -157,11 +169,19 @@ def get_agent_trace(
             detail=f"No se encontró traza para run_id '{run_id}'.",
         )
 
+    # Authorization: admin sees all, manager sees only own traces.
+    # Legacy traces without user_id are NOT accessible to managers.
+    if current_user.role.value != "admin":
+        trace_owner = trace.get("user_id")
+        if trace_owner is None or trace_owner != current_user.id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No se encontró traza para run_id '{run_id}'.",
+            )
+
     return TraceResponse(
         run_id=trace.get("run_id", run_id),
-        question=trace.get("question", ""),
-        answer=trace.get("answer", ""),
-        error=trace.get("error"),
+        execution_status=trace.get("execution_status", ""),
         routing_log=trace.get("routing_log", []),
         events=trace.get("events", []),
         num_chunks_retrieved=trace.get("num_chunks_retrieved", 0),
@@ -174,19 +194,27 @@ def list_agent_traces(
     limit: int = 20,
     current_user = Depends(require_role("admin", "manager")),
 ) -> TracesListResponse:
-    """Lista las trazas más recientes del agente (sin eventos completos).
+    """Lista las trazas más recientes (solo metadatos, sin contenido sensible).
+
+    **Control de acceso:**
+      - Admin: lista todas las trazas.
+      - Manager: lista solo sus propias trazas.
 
     Args:
         limit: Número máximo de trazas a devolver (default 20).
     """
-    traces = list_traces(limit=limit)
+    # Manager sees only their own traces; admin sees all
+    filter_user_id: int | None = None
+    if current_user.role.value != "admin":
+        filter_user_id = current_user.id
+
+    traces = list_traces(limit=limit, user_id=filter_user_id)
     return TracesListResponse(
         traces=[
             TracesListItem(
                 run_id=t.get("run_id", ""),
-                question=t.get("question", ""),
                 num_events=t.get("num_events", 0),
-                error=t.get("error"),
+                execution_status=t.get("execution_status"),
                 timestamp=t.get("timestamp", ""),
             )
             for t in traces

@@ -71,18 +71,18 @@ def _process_llm_proposal(
 
     # 1. Verificar duplicado
     if _is_duplicate(content, facts):
-        logger.info("Propuesta LLM descartada — ya existe: '%s'", content[:80])
+        logger.info("Propuesta LLM descartada — ya existe en memoria (run_id=%s)", llm_proposal.get("run_id", "?"))
         return answer, None
 
     # 2. Validación PHI
     phi_safe, phi_matches = validate_phi_safe(content)
     if not phi_safe:
-        logger.warning("Propuesta LLM rechazada por PHI: %s", phi_matches)
+        logger.warning("Propuesta LLM rechazada por PHI (%d coincidencias)", len(phi_matches))
         _record_audit(
             event_type="phi_rejected",
             run_id="_llm_structured_",
-            proposal=llm_proposal,
-            detail=f"Propuesta LLM rechazada por PHI: {phi_matches}",
+            proposal=None,
+            detail="Propuesta LLM rechazada por PHI",
         )
         rejection_msg = (
             "\n\n---\n\n"
@@ -98,9 +98,10 @@ def _process_llm_proposal(
             "*Si se trata de un cambio operativo sin datos de paciente, "
             "por favor reformúlalo sin incluir información personal.*"
         )
+        phi_matches_count = len(phi_matches)
         return answer + rejection_msg, {
             "phi_rejected": True,
-            "phi_matches": phi_matches,
+            "phi_matches_count": phi_matches_count,
             "category": llm_proposal.get("category", "operational"),
         }
 
@@ -240,25 +241,20 @@ def auto_evaluate_proposal(
 
     # 3. Verificar que no sea duplicado de un hecho existente
     if _is_duplicate(candidate["content"], facts):
-        logger.info(
-            "Propuesta descartada — ya existe en memoria: '%s'",
-            candidate["content"][:80],
-        )
+        logger.info("Propuesta descartada — ya existe en memoria")
         return answer, None
 
     # 4. Validación PHI (doble chequeo)
     phi_safe, phi_matches = validate_phi_safe(candidate["content"])
     if not phi_safe:
-        logger.warning(
-            "Propuesta auto-evaluada rechazada por PHI: %s",
-            phi_matches,
-        )
+        phi_count = len(phi_matches)
+        logger.warning("Propuesta auto-evaluada rechazada por PHI (%d coincidencias)", phi_count)
         # Registrar en auditoría el rechazo PHI
         _record_audit(
             event_type="phi_rejected",
             run_id="_auto_eval_",
-            proposal=candidate,
-            detail=f"Auto-evaluación rechazó propuesta por PHI: {phi_matches}",
+            proposal=None,
+            detail="Auto-evaluación rechazó propuesta por PHI",
         )
 
         # ❗ REQUISITO CONTEXT.md Hito8:
@@ -283,7 +279,7 @@ def auto_evaluate_proposal(
 
         return answer_rechazada, {
             "phi_rejected": True,
-            "phi_matches": phi_matches,
+            "phi_matches_count": len(phi_matches),
             "category": candidate["category"],
         }
 
