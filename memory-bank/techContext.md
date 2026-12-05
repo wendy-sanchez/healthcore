@@ -23,6 +23,90 @@
 | 1 | **Status en inglés** | El campo `status` del evento `rfp_ticket_created` cambió de `"analizando"` (español) a `"analyzing"` (inglés) para alinearse con CONTEXT.md §2. Los estados válidos son: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`. |
 | 2 | **rfp_id desde documento** | `rfp_id` ya no se genera como `rfp_tkt_{uuid}` a partir del `ticket_id`. Ahora se extrae del campo `rfp_id` en la salida del clasificador (`classification["rfp_id"]`), que proviene del documento RFP real. |
 | 3 | **Publicación extraída** | El bloque inline de publicación SSE en `run_rfp_pipeline()` se extrajo a una función independiente `_publish_rfp_created_event()` en `graph.py`, que acepta `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type` como parámetros. Esto permite testeo unitario directo con `AsyncMock` sin ejecutar el pipeline completo. |
+| 4 | **Tests de contrato** | 4 nuevos tests verifican: (a) status en inglés, (b) rfp_id real del documento, (c) todos los campos requeridos presentes, (d) integración de `_publish_rfp_created_event()`.
+
+### RFP Classifier — rfp_id normalization (Dic 2026)
+
+El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva función `_normalize_rfp_id()` que se ejecuta después de la clasificación:
+
+- Si la clave `rfp_id` no existe en el resultado del LLM → se añade con `None`.
+- Si el valor no es `str` (ej. número `12345`) → se fuerza a `None`.
+- Si el valor es `str` → se valida contra el patrón `^[A-Za-z0-9]+[-_][A-Za-z0-9]+$`.
+  - El prefijo `rfp_` (ej. `rfp_0193`) es válido según el BRIEFING.
+  - Valores que no cumplan el patrón → se normalizan a `None`.
+- La función **no rechaza** el prefijo `rfp_` del documento. El BRIEFING muestra ejemplos como `rfp_0193` que deben ser aceptados.
+
+**Tests**: 4 nuevos tests en `TestRfpClassifier`:
+- `test_rfp_id_accepts_rfp_prefix_from_document` — Acepta `rfp_0193`
+- `test_rfp_id_none_when_missing` — LLM sin `rfp_id` → `None`
+- `test_rfp_id_none_for_non_string_type` — `rfp_id: 12345` (número) → `None`
+- `test_rfp_id_does_not_accept_bare_rfp_prefix` — Valida formato correcto
+
+### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
+- **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`.
+- **Streaming**: `agent_graph.astream_events(version="v2")` con filtros `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback a `ainvoke()`.
+### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-12-01)
+- **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`. Validación extendida: `User.id` comparado como `int`, degradación controlada si DB no disponible.
+- **Streaming en dos fases**:
+  - **Fase 1** (`streaming_rag.py`): `retrieve()` + `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s, contexto RAG + `memory_facts` de `get_all_facts()`). Emite tokens uno por uno vía pub/sub.
+  - **Fase 2** (`agent_graph.ainvoke()`): Ejecuta auto-evaluación, propuestas, guardrails. Pre-carga `answer` y `retrieved_chunks` en el estado. `node_generate_answer()` salta si `existing_answer` presente — no regenera, no sobreescribe el historial.
+- **Thread ID**: Se usa `session_id` como `thread_id` de LangGraph para permitir rehidratación del checkpoint al reconectar.
+- **ChatSessionManager**: Singleton en `services/agent/chat/manager.py` — orquesta sesiones in-memory con `asyncio.Task` para generación y `asyncio.Event` para cancelación. Métodos: `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (sin spurious messages), `close_session()`. Helper compartido `_cancel_generation()` para ambas rutas de interrupción.
+- **ChatSessionPubSub**: `services/agent/chat/pubsub.py` — `asyncio.Queue` por suscriptor, `asyncio.Lock` para broadcast O(n). Propiedad `subscriber_count` usada para decidir cleanup.
+- **Protocolo**: JSON con eventos nombrados (`token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`).
+- **Auth**: `_verify_token()` — valida firma, expiración, usuario en DB. `raw_sub` convertido a `int` para query. Sin fallback hardcodeado.
+- **Cleanup automático**: Al desconectar, si `hub.subscriber_count == 0` → `close_session()` (previene memory leak).
+- **Stop sin mensaje espurio**: `stop_generation_only()` reemplaza el anterior hack de `"[continuar]"`.
+- **Frontend**: `uis/backoffice/lib/wsClient.ts` — `WSClient` con backoff exponencial 1s→2s→...→30s. `useWsChat` React hook. Página en `uis/backoffice/app/compliance/page.tsx`.
+- **Tests**: `tests/pipelines/test_chat_websocket.py` — 51 tests (35 originales + 16 Round 3). Suite completa: 146 tests, 0 fallos.
+- **Archivos de streaming**: `services/agent/chat/streaming_rag.py` (creado), `services/agent/chat/manager.py` (modificado), `services/api/routes/chat_ws.py` (modificado), `services/agent/graph.py` (modificado).
+- **6 bugs corregidos**: type mismatch auth (🔴), answer overwrite (🔴), spurious message en stop (🟡), memory leak (🟡), `memory_facts` vacío (🟢), LLM timeout ausente (🟢).
+- **Límite conocido**: Sesiones in-memory (se pierden al reiniciar el servidor).
+
+#### Round 3 — Streaming RAG, BucketBlocker y Cancelación (Diciembre 2026)
+
+**5 correcciones en `streaming_rag.py`** para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (35 WS + 26 RAG + 16 SSE + 16 RFP + 16 nuevos + 41 Part 3).
+
+**Arquitectura de cancelación**:
+- Dos niveles: `asyncio.Event` (público) → watcher task (`_watch_cancel`) → `threading.Event` para el hilo.
+- Watcher también cierra `response` del proveedor para desbloquear al hilo si está bloqueado en lectura.
+- `CancelledError` handler ahora cierra response (`_close_response`) antes de limpiar executor y bucket.
+
+**_BucketBlocker** (`_BucketBlocker`):
+- Cola `queue.Queue` thread-safe con señalización vía `loop.call_soon_threadsafe` + `asyncio.Event`.
+- Patrón `double-check` en `async_get()`: limpia notifier al inicio → get_nowait() → si vacío, reconfirma → solo entonces `wait()`.
+- `put()` y `put_sentinel()`: verifican `_closed` al inicio y en bucles con timeout (0.1s) haciendo polling de `_closed_event` en lugar de bloqueo infinito. Si el bucket está cerrado, retornan silenciosamente.
+- `close()`: setea `_closed` y `_closed_event`, despierta al consumidor, vacía elementos pendientes.
+
+**_run_sync_stream** (se ejecuta en `run_in_executor`):
+- Verifica `cancel_signal.is_set()` antes de `create()`, inmediatamente después de `create()`, y en cada iteración del stream.
+- Si se cancela tras `create()`, el response se cierra en `finally` sin iterarlo.
+- El `finally` cierra response ANTES de `put_sentinel()`.
+- `_close_response()`: idempotente, segura para múltiples llamadas.
+
+**Tests nuevos** (16 en 5 clases):
+- `TestBucketBlockerPostClose` (4): put/put_sentinel post-close, producer unblocked on close full queue.
+- `TestCancelDuringCreate` (3): cancel before/during create, no hanging threads.
+- `TestCancelledErrorClosesResponse` (3): CancelledError closes response, concurrent close safe, no response no failure.
+- `TestNoOrphanResources` (2): no hanging threads, no leaked asyncio tasks.
+- `TestDeterministicBucketBlocker` (4): put/put_sentinel with _closed, double close, close notifies consumer.
+
+### Notificaciones SSE en Tiempo Real (2026-11-27)
+- **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.
+- **SSEManager**: `services/api/sse/manager.py` — Singleton con `asyncio.Queue` por suscriptor, buffer circular `deque(maxlen=50)`, `asyncio.Lock` para lista de suscriptores, keep-alive cada 30s con `asyncio.wait_for`. `subscribe()` acepta `request` opcional para `await request.is_disconnected()`.
+- **Endpoint SSE**: `GET /rfp/events` — `StreamingResponse(async _sse_event_stream())`, JWT via `Depends(get_current_user)`, soporta `Last-Event-ID` header para replay.
+- **KPI Alert endpoint**: `POST /rfp/kpi-alert` — acepta `KpiAlertPayload` (location_id, kpi_type, kpi_value, threshold, etc.) y publica vía SSEManager.
+- **Frontend SSE Client**: `uis/backoffice/lib/sseClient.ts` — `fetch()` + `ReadableStream<Uint8Array>` (no `EventSource` por headers JWT). `TextDecoder` para UTF-8. Backoff exponencial (1s→2s→...→30s). `Set<eventId>` para dedup. Callbacks: `onEvent`, `onReconnected`, `onStatusChange`.
+- **Dashboard SSE**: `uis/backoffice/app/rfp/page.tsx` — `useEffect()` con `SSEClient`, reemplaza polling `setInterval`. Banners de notificación con indicador de conexión (verde/rojo).
+- **Tests**: `tests/pipelines/test_sse_events.py` — 20 tests (SSEManager 7, wire format 3, endpoint 4, singleton 2, contrato SSE 4). Se ejecutan con `uv run python -m pytest tests/pipelines/test_sse_events.py`.
+
+#### Correcciones SSE (Dic 2026)
+
+| # | Cambio | Descripción |
+|---|--------|-------------|
+| 1 | **Status en inglés** | El campo `status` del evento `rfp_ticket_created` cambió de `"analizando"` (español) a `"analyzing"` (inglés) para alinearse con CONTEXT.md §2. Los estados válidos son: `analyzing`, `intake_complete`, `drafting`, `under_evaluation`, `waiting_for_approval`, `done`, `discarded`. |
+| 2 | **rfp_id desde documento** | `rfp_id` ya no se genera como `rfp_tkt_{uuid}` a partir del `ticket_id`. Ahora se extrae del campo `rfp_id` en la salida del clasificador (`classification["rfp_id"]`), que proviene del documento RFP real. |
+| 3 | **Publicación extraída** | El bloque inline de publicación SSE en `run_rfp_pipeline()` se extrajo a una función independiente `_publish_rfp_created_event()` en `graph.py`, que acepta `ticket_id`, `rfp_id`, `client_name`, `client_country`, `program_type` como parámetros. Esto permite testeo unitario directo con `AsyncMock` sin ejecutar el pipeline completo. |
 | 4 | **Tests de contrato** | 4 nuevos tests verifican: (a) status en inglés, (b) rfp_id real del documento, (c) todos los campos requeridos presentes, (d) integración de `_publish_rfp_created_event()`. |
 
 ### RFP Classifier — rfp_id normalization (Dic 2026)
