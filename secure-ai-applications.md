@@ -728,10 +728,10 @@ if redis_password := os.getenv("REDIS_PASSWORD"):
 | `tests/security/test_redis_not_exposed.py` | Eliminado `sudo` de tests principales. Test de firewall marcado `skipif(sudo)` |
 | `tests/security/test_jwt_no_fallback.py` | Añadido `test_require_role_exists()` + paths portables con `pathlib.Path(__file__)` |
 | `tests/security/test_redis_config.py` | **NUEVO** — Verifica `--requirepass` en docker-compose + propagación de `REDIS_PASSWORD`. Paths portables con `pathlib.Path(__file__)` |
-| `tests/security/test_env_permissions.py` | Paths portables con `pathlib.Path(__file__).resolve().parent.parent.parent` |
+| `tests/security/test_env_permissions.py` | Reescrito con `tmp_path` y fixtures temporales; 4 tests originales + 3 casos parametrizados (644, 777, 655). Sin dependencia del `.env` real. Los 7 tests POSIX se omiten en Windows (`skipif`). |
 | `tests/security/__init__.py` | Eliminado (shadoweaba el módulo `security` de `services/api/`) |
 
-**Resultado:** 36 tests pasan, 1 skip condicional (firewall sin sudo). Sin regresiones — tests existentes siguen pasando.
+**Resultado:** 40 tests recopilados, 39 passed, 1 skip condicional (firewall sin sudo). Sin regresiones — tests existentes siguen pasando.
 
 ### 4.26 🔒 Corrección: Import Collision `security` — Eliminar shadow + imports absolutos
 
@@ -756,9 +756,9 @@ Esta combinación elimina la colisión para **todos** los archivos, incluyendo l
 - `services/api/routes/suppliers.py` — Import absoluto
 - `services/api/routes/users.py` — Import absoluto
 
-**Verificación:** 36 tests de seguridad pasan (0 colección errors, 0 collection errors). Sin regresiones.
+**Verificación:** 40 tests recopilados, 39 passed, 1 skipped, 0 failed (sin errores de colección). Sin regresiones.
 
-**Total OWASP + pipelines + security tests:** 275 collected, 274 passed, 1 skipped, 0 failed.
+**Total OWASP + pipelines + security tests:** 278 collected, 277 passed, 1 skipped, 0 failed.
 
 **Skip:** `test_redis_port_closed_by_firewall` requiere `sudo -n` (sin contraseña) para consultar iptables. Es condicional y seguro.
 
@@ -766,13 +766,13 @@ Esta combinación elimina la colisión para **todos** los archivos, incluyendo l
 
 | Suite | Archivos | Tests | Resultado |
 |-------|----------|-------|-----------|
-| Seguridad OWASP | `tests/security/` (6 archivos) | 37 | 36 passed, 1 skip |
+| Seguridad OWASP | `tests/security/` (6 archivos) | 40 | 39 passed, 1 skip |
 | Agente LangGraph | `test_agent_graph.py` | 125 | ✅ 125 passed |
 | Guardrails agente | `test_guardrails.py` | 62 | ✅ 62 passed |
 | RFP classifier | `test_rfp_classifier.py` | 11 | ✅ 11 passed |
 | RFP workers | `test_rfp_workers.py` | 9 | ✅ 9 passed |
 | Security module tests | `services/api/tests/test_security.py` | 31 | ✅ 31 passed |
-| **Total** | | **275** | **274 passed, 1 skipped, 0 errors** |
+| **Total** | | **278** | **277 passed, 1 skipped, 0 errors** |
 
 ---
 
@@ -982,16 +982,16 @@ Los tests de seguridad automatizados se encuentran en:
 | JWT sin fallback | `test_jwt_no_fallback.py` | A02 | ✅ 3 tests (incluye `require_role_exists`) |
 | Redis no expuesto | `test_redis_not_exposed.py` | A05 | ✅ 3 tests (sin sudo en principales) |
 | Redis requirepass config | `test_redis_config.py` | A05 | ✅ 3 tests (docker-compose) |
-| Permisos .env y directorio | `test_env_permissions.py` | A02 | ✅ 4 tests |
+| Permisos .env y directorio | `test_env_permissions.py` | A02 | ✅ 7 tests (4 originales + 3 parametrizados) |
 
 Ejecutar:
 ```bash
 cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v
 ```
 
-**Resultado:** 36 passed, 1 skipped (firewall condicional), 0 collection errors, 0 failures.
+**Resultado:** 40 collected, 39 passed, 1 skipped (firewall condicional), 0 collection errors, 0 failures.
 
-**Suite OWASP completa:** `uv run python -m pytest tests/security/ tests/pipelines/test_agent_graph.py tests/pipelines/test_guardrails.py tests/pipelines/test_rfp_classifier.py tests/pipelines/test_rfp_workers.py services/api/tests/test_security.py -v` → **274 passed, 1 skipped, 0 failed** sin regresiones.
+**Suite OWASP completa:** `uv run python -m pytest tests/security/ tests/pipelines/test_agent_graph.py tests/pipelines/test_guardrails.py tests/pipelines/test_rfp_classifier.py tests/pipelines/test_rfp_workers.py services/api/tests/test_security.py -v` → **278 collected, 277 passed, 1 skipped, 0 failed** sin regresiones.
 
 ### 5.1 Test de CORS Restringido
 
@@ -1037,9 +1037,19 @@ def test_agent_query_with_user_role_returns_403(client, user_token):
 
 ### 5.3 Test de .env Permissions
 
+Este test se reescribió para ser reproducible sin depender del `.env` real:
+
+- Usa `tmp_path` y fixtures temporales para crear un `.env` con permisos controlados.
+- Incluye 3 casos parametrizados (644, 777, 655) que verifican que permisos inseguros son detectados.
+- Los 7 casos POSIX se omiten en Windows mediante `@pytest.mark.skipif(sys.platform == "win32")` porque
+  `os.stat()` en Windows devuelve bits sintéticos (típicamente 666 para archivos y 777 para directorios)
+  que no reflejan un modelo de seguridad POSIX real.
+- **Compatibilidad Windows:** el skip está implementado, pero Windows no ha sido probado físicamente.
+  La verificación de permisos se ha ejecutado en Linux.
+
+Ejecutar:
 ```bash
-ls -la /workspaces/healthcore/.env
-# Debe mostrar: -rw------- (600)
+cd /workspaces/healthcore && uv run python -m pytest tests/security/test_env_permissions.py -v
 ```
 
 ### 5.4 Test de Redis Configuración
@@ -1088,7 +1098,7 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
 |---|-------|-----------|-------------------|--------|-----------|
 | 1 | A05 | CORS restrictivo | `services/api/main.py` | ✅ Aplicado | `tests/security/test_cors.py` — 4 tests pass |
 | 2 | A02 | JWT sin fallback | `services/api/routes/chat_ws.py` | ✅ Aplicado | `tests/security/test_jwt_no_fallback.py` — 3 tests pass |
-| 3 | A02 | .env permisos 600 | `.env` | ✅ Aplicado | `tests/security/test_env_permissions.py` + `stat -c '%a' .env` → 600 |
+| 3 | A02 | .env permisos 600 | `.env` | ✅ Aplicado | `tests/security/test_env_permissions.py` — 7 tests (4 originales + 3 parametrizados), `tmp_path`, reproducible sin `.env` real |
 | 4 | A01/A07 | Agent endpoints auth | `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` |
 | 4.1 | A01 | Agent trace ownership + auth | `services/agent/routes.py`, `graph.py` | ✅ Aplicado | 20 tests, server-side enforcement, legacy trace isolation |
 | 5 | A05 | Redis sin exposición | `docker-compose.yml` + `docker stop` | ✅ Aplicado | `tests/security/test_redis_not_exposed.py` + `ss -tlnp \| grep 6379` → vacío |
@@ -1099,10 +1109,10 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
 | 10 | A01/A05 | Usuario healthcore-ops | Sistema | ✅ Aplicado | `id healthcore-ops` → uid=999 |
 | 11 | A02 | Project root permisos 750 | `/workspaces/healthcore` | ✅ Aplicado | `stat -c '%a' .` → 750 |
 | 12 | A05 | Redis container restart | `docker stop healthcore-redis` | ✅ Aplicado | `ss -tlnp \| grep 6379` → vacío |
-| 13 | A01/A07 | require_role en agent endpoints | `services/api/security.py` + `services/agent/routes.py` | ✅ Aplicado | tests/security/test_agent_auth.py + 274 tests pass |
+| 13 | A01/A07 | require_role en agent endpoints | `services/api/security.py` + `services/agent/routes.py` | ✅ Aplicado | `tests/security/test_agent_auth.py` — tests de autenticación y autorización del agente |
 | 14 | A05 | Redis requirepass condicional | `docker-compose.yml` + `services/celery_app.py` | ✅ Aplicado | `tests/security/test_redis_config.py` |
 | 15 | A01/A07 | Frontend AuthGuard por rol | `uis/backoffice/components/AuthGuard.tsx` + `page.tsx` | ✅ Aplicado | Rutas protegidas consistentes con backend |
-| 16 | A07 | Tests de seguridad reescritos | `tests/security/` (10 archivos) | ✅ Aplicado | 36 pass, 1 skip (firewall sudo) |
+| 16 | A07 | Tests de seguridad reescritos | `tests/security/` (10 archivos) | ✅ Aplicado | 39 pass, 1 skip (firewall sudo); 7 tests POSIX en `test_env_permissions.py` con skipif Windows |
 | 17 | A01 | RFP endpoints auth | `services/api/routes/rfp.py` | ✅ Aplicado | 6 endpoints protegidos |
 | 18 | A01 | Knowledge API auth | `services/api/routes/knowledge.py` | ✅ Aplicado | 1 endpoint protegido |
 | 19 | A01 | RAG API auth | `services/api/routes/rag.py` | ✅ Aplicado | 3 endpoints protegidos |
@@ -1112,7 +1122,7 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
 | 23 | A01 | Agent trace ownership (user_id) | `services/agent/graph.py` | ✅ Aplicado | `persist_trace()` almacena `user_id`, `run_agent()` acepta `user_id` |
 | 24 | A01 | Agent trace authorization | `services/agent/routes.py` | ✅ Aplicado | Admin ve todo; manager ve solo propias; legacy traces sin user_id bloqueadas para managers; `user_id` no expuesto en API pública |
 | 25 | A07 | Frontend roles consistentes | `uis/backoffice/components/AuthGuard.tsx` | ✅ Aplicado | `/rfp`, `/telemetry` como STAFF_ROUTES |
-| 26 | A01 | Import collision `security` | `tests/security/__init__.py` (eliminado) + 5 rutas de `services/api/routes/` | ✅ Aplicado | `from services.api.security import ...` en 5 rutas + eliminación de `tests/security/__init__.py`. 274 tests pasan, 0 collection errors. |
+| 26 | A01 | Import collision `security` | `tests/security/__init__.py` (eliminado) + 5 rutas de `services/api/routes/` | ✅ Aplicado | `from services.api.security import ...` en 5 rutas + eliminación de `tests/security/__init__.py`. (Histórico: 274 tests pasaban, 0 collection errors). Actual: 278 collected, 277 passed, 1 skipped, 0 failed; 0 collection errors. |
 
 ### Evidence Checklist
 
@@ -1128,7 +1138,7 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/test_redis_c
   - Incidents API: sin auth → `Depends(get_current_user_id)` en 9 endpoints (ver 4.19)
   - RFP endpoints: 6/8 sin auth → `Depends(get_current_user)` (ver 4.16)
 - [x] **BRIEFING scope:** HealthCore — CONTEXT.md "Prácticas Seguras en la Integración de IA en Sistemas" — 5 sistemas de IA auditados (6)
-- [x] **274 tests pass** (36 security + 125 agent graph + 62 guardrails + 11 RFP classifier + 9 RFP workers + 31 security module tests from `services/api/tests/test_security.py`) — sin regresiones tras todas las remediaciones. La colisión pre-existente del módulo `security` con `tests/security/__init__.py` fue corregida eliminando el `__init__.py` que shadoweaba el módulo real y actualizando imports absolutos en 5 rutas de `services/api/routes/`. **Collection errors: 0.**
+- [x] **278 tests collected, 277 passed, 1 skipped, 0 failed** (39 security + 125 agent graph + 62 guardrails + 11 RFP classifier + 9 RFP workers + 31 security module tests) — sin regresiones. El único skip corresponde al test de firewall que requiere `sudo -n`. La colisión del módulo `security` fue corregida eliminando `tests/security/__init__.py` y actualizando imports absolutos en 5 rutas de `services/api/routes/`. **Collection errors: 0.**
 - [x] **Clinic-level authorization pendiente** — el modelo `User` no tiene `clinic_id`. La autorización a nivel de clínica requiere añadir `clinic_id` al modelo User y lógica de pertenencia a clínicas.
 
 ---
