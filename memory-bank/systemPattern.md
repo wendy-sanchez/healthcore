@@ -189,7 +189,6 @@ def _verify_token(token: str) -> Optional[dict]:
         return {"sub": str(user_id), "role": user.role}
     except (ValueError, TypeError):
         return None  # sub no numérico
-```
 
 **Patrón de reconexión**:
 
@@ -199,6 +198,8 @@ session = self._sessions.get(session_id)
 if session:
     session.status = "connected"
     return session
+
+# Si no existe: crear nueva
 session = ChatSessionState(session_id=session_id)
 self._sessions[session_id] = session
 ```
@@ -208,27 +209,31 @@ self._sessions[session_id] = session
 ```python
 # chat_ws.py — en finally del WebSocket handler
 hub = manager._hubs.get(session_id)
-if hub and hub.subscriber_count == 0:   # último en irse
+if hub and hub.subscriber_count == 0:  # último en irse
     await manager.close_session(session_id)  # libera estructuras
 ```
 
 **Contrato WebSocket**:
-- Frame de conexión: `?token=<JWT>&session_id=<uuid>` en query string
+
+- Frame de conexión: `?token=<JWT>&session_id=<uuid>` en query string.
 - Servidor → Cliente: `{"event": "token_chunk", "data": {"text": "...", "session_id": "..."}}`
 - Cliente → Servidor: `{"event": "user_message", "data": {"text": "..."}}`
-- Cliente → Servidor: `{"event": "interrupt_requested", "data": {"new_input": "..."}}` — con `new_input`: redirección; sin `new_input`: stop-only
-- Servidor → Cliente: `{"event": "session_snapshot", "data": {"messages": [...], "status": "..."}}`
+- Cliente → Servidor: `{"event": "interrupt_requested", "data": {"new_input": "..."}}`.
+  - Con `new_input`: interrumpe la generación actual y redirige la conversación al nuevo mensaje.
+  - Sin `new_input`: detiene la generación sin añadir un mensaje adicional.
+- Servidor → Cliente: `{"event": "session_snapshot", "data": {"messages": [...], "status": "..."}}`.
 
 **Frontend** (`wsClient.ts`):
+
 - `WSClient` con constructor `(token, sessionId, callbacks)`.
-- `connect()` crea `new WebSocket(url + "?token=..." + "&session_id=...")` con protocolo no-securo para desarrollo.
+- `connect()` crea `new WebSocket(url + "?token=..." + "&session_id=...")`.
 - Reconexión exponencial: `1s * min(2**attempt, 30)`.
-- `onMessage` handler parsea JSON, invoca callback según event type.
+- `onMessage` handler parsea JSON e invoca el callback según el tipo de evento.
 - `useWsChat` hook React: `connect()`, `disconnect()`, `sendMessage(text)`, `interrupt()`, expone `messages`, `status`, `isConnected`.
 
 ### 11) LangGraph Agent Pattern (Parte 2 — Tools externas) — Grafo de decisión con consultas a servicios reales
 
-**UbicaciÃ³n**: `services/agent/graph.py`, `services/agent/tools/`, `services/agent/routes.py`
+**Ubicación**: `services/agent/graph.py`, `services/agent/tools/`, `services/agent/routes.py`
 
 **Propósito**: Extender el agente con la capacidad de consultar datos operativos en tiempo real (incidentes, inventario) además de la base de conocimiento RAG. El agente decide automáticamente qué fuente(s) necesita.
 
@@ -324,6 +329,33 @@ if hub and hub.subscriber_count == 0:   # último en irse
 - `tsconfig.test.json`: extiende el principal, añade `types: ["jest", "node"]`, incluye `__tests__`.
 - `jest.config.ts` apunta al `tsconfig.test.json` para que Jest tenga los tipos correctos.
 - Esto evita contaminar el ámbito de producción con tipos de test (@types/jest).
+
+### 21) OWASP Top 10 Security Patterns — Audit, Hardening & Verification
+
+**Ubicación**: `secure-ai-applications.md` (reporte raíz), `docs/security/` (documentación), `tests/security/` (tests), `services/api/main.py` (CORS), `services/api/routes/chat_ws.py` (JWT), `services/agent/routes.py` (auth), `docker-compose.yml` (Redis)
+
+**Propósito**: Garantizar que el sistema cumple con OWASP Top 10 en sus 3 lanes (backend, frontend, sistema agéntico), con correcciones verificables y reproducible hardening del servidor.
+
+**Patrones de seguridad implementados**:
+
+1. **CORS Whitelist (A05)**: Lista explícita de 4 orígenes permitidos en vez de `allow_origins=["*"]`. Frontends separados de la API.
+2. **JWT sin fallback (A02)**: `os.getenv("JWT_SECRET_KEY")` sin valor por defecto. Si la variable no está definida, el endpoint retorna None y falla en producción.
+3. **Auth obligatoria en endpoints agentes (A01/A07)**: Los 3 endpoints del agente LangGraph usan `Depends(get_current_user)` del mismo módulo de seguridad que el resto de la API.
+4. **OpenAPI docs condicionales (A05)**: `/docs` y `/redoc` se exponen solo si `ENABLE_DOCS=true`.
+5. **Redis no expuesto (A05)**: `ports: !reset []` en docker-compose + `--bind redis` — Redis solo accesible por nombre de contenedor en la red interna.
+6. **PHI validation dual (A04)**: 8 patrones HIPAA + UK GDPR en guardrails de salida del agente, sin LLM en hot path.
+7. **Firewall iptables (A08)**: INPUT chain: solo SSH (2222) desde internet, redes Docker + localhost permitidos a puertos 8000/8010, DROP default. SSH rate limiting 6 conexiones/60s.
+8. **Permisos restrictivos**: `.env` en 600, project root en 750, sin world-writable.
+9. **SSH hardening**: `PermitRootLogin no`, usuario dedicado `healthcore-ops` (uid=999).
+
+**Tests de seguridad**: 9 tests en 5 archivos bajo `tests/security/`, todos verificables sin servidor en vivo:
+- `test_cors.py` — Verifica que CORS middleware tiene whitelist (A05, server required)
+- `test_agent_auth.py` — Verifica que endpoints del agente requieren auth (A01, server required)
+- `test_env_permissions.py` — Verifica permisos 600 en `.env` (A02, filesystem)
+- `test_redis_not_exposed.py` — Verifica que Redis no escucha en host (A05, filesystem + iptables)
+- `test_jwt_no_fallback.py` — Verifica ausencia de secret hardcodeado (A02, code audit)
+
+---
 
 ### 20) Schemas de serialización: entrada y salida separados (backend)
 - **Modelos Pydantic de entrada** (`*Create`, `*Update`, `*Replace`): definen exactamente lo que el cliente debe enviar, sin campos generados por el sistema.

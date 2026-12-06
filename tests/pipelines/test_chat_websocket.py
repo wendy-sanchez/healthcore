@@ -464,7 +464,7 @@ class TestChatSessionManager:
 
 
 class TestInterrupt:
-    """Verifica el comportamiento del sistema ante una interrupción de generación."""
+    """Verifica que el manejo de interrupción respeta el contrato."""
 
     @pytest.mark.asyncio
     async def test_interrupt_changes_status(self):
@@ -549,7 +549,7 @@ class TestInterrupt:
 
 
 class TestReconnection:
-    """Verifica que reconectar con el mismo session_id restaure el estado de la sesión."""
+    """Verifica que reconectar con mismo session_id restaura el hilo."""
 
     @pytest.mark.asyncio
     async def test_reconnection_restores_session(self):
@@ -630,6 +630,11 @@ class TestWebSocketAuth:
         from unittest.mock import patch, MagicMock
 
         # Configurar secret para el test
+        test_secret = "test-secret-key-for-unit-tests"
+        os.environ["JWT_SECRET_KEY"] = test_secret
+
+        # Configurar secret para el test (el nuevo código no permite
+        # fallback hardcodeado, así que lo ponemos en variable de entorno)
         test_secret = "test-secret-key-for-unit-tests"
         os.environ["JWT_SECRET_KEY"] = test_secret
 

@@ -42,6 +42,16 @@ logger = logging.getLogger("celery.task")
 # ── Configuración desde entorno ────────────────────────────────────────
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
+# Si REDIS_PASSWORD está definida y no está ya incluida en REDIS_URL,
+# insertarla en la URL (formato redis://:password@host:port/db).
+REDIS_PASSWORD = os.getenv("REDIS_PASSWORD")
+if REDIS_PASSWORD and REDIS_URL and "@" not in REDIS_URL:
+    # Insertar :password@ antes del host
+    if REDIS_URL.startswith("redis://"):
+        REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_URL[len('redis://'):]}"
+    elif REDIS_URL.startswith("rediss://"):
+        REDIS_URL = f"rediss://:{REDIS_PASSWORD}@{REDIS_URL[len('rediss://'):]}"
+
 # ── Creación de la instancia Celery ────────────────────────────────────
 # Usamos Redis como broker (cola de mensajes) y como result backend
 # (almacenamiento de resultados de tareas).

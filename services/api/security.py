@@ -96,6 +96,32 @@ def get_current_user(token: str | None = Depends(_oauth2_scheme)) -> User:
     return user
 
 
+def require_role(*roles: str):
+    """Factory de dependencia FastAPI que exige que el usuario tenga uno de los roles dados.
+
+    Uso:
+        @router.get("/admin-only")
+        def admin_endpoint(current_user: User = Depends(require_role("admin"))):
+            ...
+
+        @router.get("/staff-or-admin")
+        def staff_endpoint(current_user: User = Depends(require_role("admin", "manager"))):
+            ...
+    """
+    forbidden = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="No tienes permisos suficientes para acceder a este recurso",
+    )
+
+    def _role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in roles:
+            _token_failure(f"forbidden_role_{current_user.role}")
+            raise forbidden
+        return current_user
+
+    return _role_checker
+
+
 def _token_failure(code: str) -> None:
     from telemetry_delivery import request_context
     from telemetry import normalized_route

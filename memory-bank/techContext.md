@@ -42,9 +42,6 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - `test_rfp_id_none_for_non_string_type` — `rfp_id: 12345` (número) → `None`
 - `test_rfp_id_does_not_accept_bare_rfp_prefix` — Valida formato correcto
 
-### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
-- **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`.
-- **Streaming**: `agent_graph.astream_events(version="v2")` con filtros `on_chain_end` (nodo `generate_answer`) y `on_chat_model_stream`. Fallback a `ainvoke()`.
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-12-01)
 - **Backend WebSocket**: FastAPI `@router.websocket("/ws/chat")` en `services/api/routes/chat_ws.py`. JWT via query param `?token=` validado con `jose.decode` + `JWT_SECRET_KEY`/`JWT_ALGORITHM`. Validación extendida: `User.id` comparado como `int`, degradación controlada si DB no disponible.
 - **Streaming en dos fases**:
@@ -90,6 +87,35 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - `TestCancelledErrorClosesResponse` (3): CancelledError closes response, concurrent close safe, no response no failure.
 - `TestNoOrphanResources` (2): no hanging threads, no leaked asyncio tasks.
 - `TestDeterministicBucketBlocker` (4): put/put_sentinel with _closed, double close, close notifies consumer.
+
+### OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
+- **Stack**: iptables, OpenSSH, FastAPI, python-jose, Docker, OWASP methodology.
+- **Python 3.14**, gestionado con `uv` (pyproject.toml raíz, `.venv` raíz).
+- **Herramientas de seguridad**: `python-jose` (JWT decode/encode), `passlib` + `bcrypt` (password hashing), `iptables` (firewall), `openssh-server` (SSH hardening).
+- **Dependencias de tests**: `pytest>=9.2.0` (existente), sin nuevas dependencias requeridas — los tests de seguridad usan `subprocess`, `os.stat`, `glob`, y `socket`.
+- **Comando de tests de seguridad**: `uv run python -m pytest tests/security/ -v` (24 tests, 1 skip condicional).
+- **Comando de suite completa**: `uv run python -m pytest . -v --tb=short 2>&1 | tail -20` (492 tests).
+- **Documento de auditoría**: `secure-ai-applications.md` en raíz (800+ líneas) — reporte OWASP Top 10 completo con correcciones 4.1-4.20.
+- **Documento de hardening**: `docs/security/server-hardening.md` (150+ líneas) — guía de endurecimiento reproducible.
+- **Tests de seguridad** (7 archivos + conftest en `tests/security/`):
+  - `conftest.py` — sys.path para importar app FastAPI desde raíz
+  - `test_agent_auth.py` — 8 tests con TestClient, seed de usuarios en TinyDB, verifica `require_role` (401 sin token, 403 user, admin pasa auth)
+  - `test_cors.py` — 4 tests con TestClient (random origin rechazado, localhost:3000 permitido, healthcore.app permitido, OPTIONS preflight rechazado)
+  - `test_env_permissions.py` — 4 tests (permisos .env 600, project root 750)
+  - `test_jwt_no_fallback.py` — 3 tests (sin secret hardcodeado, lee de env, require_role existe)
+  - `test_redis_config.py` — 3 tests (requirepass configurado, REDIS_PASSWORD propagado, ports: !reset [])
+  - `test_redis_not_exposed.py` — 3 tests (sin listening global, sin docker-proxy, firewall condicional con skip)
+- **Firewall iptables**: INPUT chain con política DROP por defecto. SSH (2222) permitido desde internet con rate limiting (6 conexiones/60s). Docker (172.17.0.0/16, 172.18.0.0/16) y localhost permitidos a puertos 8000/8010. Reglas persistentes en `/etc/iptables.rules`.
+- **SSH hardening**: `PermitRootLogin no` en `/etc/ssh/sshd_config`. Puerto 2222 (no 22). Usuario dedicado `healthcore-ops` (uid=999).
+- **Arquitectura de seguridad**: 4 capas deterministas — (1) firewall iptables (red), (2) JWT + `require_role`/`get_current_user` con whitelist CORS (aplicación), (3) AuthGuard con role-based routes (frontend), (4) guardrails de contenido en agente (aplicación).
+- **`require_role(*roles)`**: Factory de dependencia FastAPI en `services/api/security.py`. Encadena `get_current_user` + verifica `current_user.role not in roles`. Usado en `services/agent/routes.py`. Lanza 403 FORBIDDEN si el rol no está en la lista.
+- **`get_current_user`**: Dependencia estándar para endpoints que solo requieren JWT válido. Usada en RFP (6 endpoints), Knowledge (1), RAG (3), Tasks (1).
+- **Incidents API auth**: Módulo ligero `services/incidents-api/auth.py` con `get_current_user_id()` — valida JWT (firma, expiración, `sub`) sin cargar usuario de DB. Usado en 9 endpoints de incidents.
+- **Frontend role guards**: `AuthGuard.tsx` (backoffice) — `ADMIN_ROUTES = ["/incidents-manager"]`, `STAFF_ROUTES = ["/rfp", "/telemetry", "/compliance", "/incidents", "/reporting", "/suppliers", "/knowledge", "/inventory"]`. Redirección a `/?error=role_required_*`.
+- **Redis authentication**: `docker-compose.yml` — `--requirepass "$$REDIS_PASSWORD"` condicional en comando de Redis. `REDIS_PASSWORD` propagado a backend, incidents-backend, celery-worker, flower. `services/celery_app.py` — auto-inyección de `:password@` en `REDIS_URL`.
+- **CORS**: Ambos servicios (API principal puerto 8000 e Incidents API puerto 8010) usan lista blanca explícita: `localhost:3000`, `localhost:3001`, `localhost:8000`, `healthcore.app`. Sin `allow_origins=["*"]`.
+- **23 vulnerabilidades corregidas**: CORS, JWT, .env, Redis, SSH, firewall, frontend, agent endpoints, RFP, Knowledge, RAG, Incidents API, Tasks, Flower, frontend roles.
+- **Variables de entorno clave**: `JWT_SECRET_KEY` (requerida, sin default), `ENABLE_DOCS` (opcional, controla /docs y /redoc), `REDIS_PASSWORD` (opcional, activa auth en Redis).
 
 ### Notificaciones SSE en Tiempo Real (2026-11-27)
 - **Backend**: SSE raw sobre FastAPI `StreamingResponse(text/event-stream)` — sin dependencias externas (no `sse-starlette`). Formato `event:`/`data:`/`id:` con `\n\n` delimitador.

@@ -17,7 +17,7 @@ from models import (
     User,
     utc_now,
 )
-from security import get_current_user
+from services.api.security import get_current_user
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
 

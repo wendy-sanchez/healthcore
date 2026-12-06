@@ -64,6 +64,7 @@ services:
       SERVICE_NAME: "api"
       PORT: "${SERVICE_BACKEND_PORT:-8000}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
     volumes:
       # Bind mount del código fuente para recarga en caliente
       - ./services:/workspace/services
@@ -90,6 +91,7 @@ services:
       SERVICE_NAME: "incidents-api"
       PORT: "${SERVICE_INCIDENTS_PORT:-8010}"
       REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
     volumes:
       # Bind mount del código fuente para recarga en caliente
       - ./services:/workspace/services
@@ -104,13 +106,33 @@ services:
   # ── Redis (Broker de mensajería para Celery) ────────────────────────
   # Actúa como broker y result backend. Política noeviction para no perder
   # mensajes de la cola aunque se alcance el límite de memoria.
+  #
+  # SEGURIDAD:
+  #   - NO se exponen puertos al host (binding solo a healthcore-net interna).
+  #     Redis solo es accesible desde los contenedores de la misma red Docker
+  #     (backend, incidents-backend, celery-worker, flower).
+  #   - Autenticación mediante --requirepass desde REDIS_PASSWORD.
+  #     Si REDIS_PASSWORD está definida en el entorno, Redis la exige.
+  #     Los demás servicios usan REDIS_URL (default: redis://redis:6379/0)
+  #     y deben incluir la password cuando esté activa.
   redis:
     image: redis:7-alpine
     container_name: healthcore-redis
     hostname: redis
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: !reset []   # Sin exposición al host — solo accesible vía healthcore-net
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --maxmemory-policy noeviction \
+            --bind redis --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --appendonly yes --maxmemory-policy noeviction \
+            --bind redis
+        fi
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"  # Vacío por defecto (sin password)
     volumes:
       - redis-data:/data
     networks:
@@ -136,6 +158,7 @@ services:
     environment:
       CELERY_BROKER_URL: "${REDIS_URL:-redis://redis:6379/0}"
       CELERY_RESULT_BACKEND: "${REDIS_URL:-redis://redis:6379/0}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
       FLOWER_PORT: "${FLOWER_PORT:-5555}"
       FLOWER_UNAUTHENTICATED_API: "1"
     depends_on:
@@ -157,6 +180,7 @@ services:
       - .env
     environment:
       REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
       PYTHONPATH: "/workspace"
     volumes:
       - ./services:/workspace/services

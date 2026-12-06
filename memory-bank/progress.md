@@ -4,77 +4,159 @@
 
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27 → Dic 2026)
 
-**✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events**
+**✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events.**
 
-**Arquitectura**: SSEManager singleton con colas `asyncio.Queue` por suscriptor, buffer circular (50 eventos), broadcast O(n) bajo `asyncio.Lock`.
+**Arquitectura**: SSEManager singleton con colas `asyncio.Queue` por suscriptor, buffer circular de 50 eventos y broadcast O(n) bajo `asyncio.Lock`.
 
 **Componentes backend**:
-- `services/api/sse/manager.py` — `SSEManager` con subscribe/publish/buffer circular/keep-alive 30s. `subscribe()` acepta `request` opcional para `is_disconnected()`.
+- `services/api/sse/manager.py` — `SSEManager` con subscribe/publish, buffer circular y keep-alive de 30 segundos. `subscribe()` acepta `request` opcional para `is_disconnected()`.
 - `services/api/sse/__init__.py` — Paquete SSE, exporta `SSEManager` y `get_sse_manager`.
-- `services/api/routes/rfp.py` — 3 endpoints: `GET /rfp/events` (SSE stream JWT-protegido con Last-Event-ID), `POST /rfp/kpi-alert`
+- `services/api/routes/rfp.py` — Endpoints `GET /rfp/events` (SSE protegido con JWT y Last-Event-ID) y `POST /rfp/kpi-alert`.
 
 ### WebSocket Chat en Tiempo Real — Compliance Assistant (2026-12-01)
 
-**✅ COMPLETADO — Chat bidireccional en tiempo real con el agente LangGraph de Compliance, streaming token-by-token vía WebSocket. 6 bugs de auditoría corregidos.**
+**✅ IMPLEMENTADO — Chat bidireccional en tiempo real con el agente LangGraph de Compliance, streaming de respuestas vía WebSocket.**
 
-**Arquitectura**: `ChatSessionManager` singleton con sesiones in-memory, `ChatSessionPubSub` por sesión (colas `asyncio.Queue` por suscriptor, broadcast O(n) bajo `asyncio.Lock`), streaming en **dos fases**: Fase 1 con `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) y Fase 2 con `agent_graph.ainvoke()` para memoria + guardrails.
+**Arquitectura**: `ChatSessionManager` singleton con sesiones en memoria y `ChatSessionPubSub` por sesión. La generación utiliza una arquitectura en dos fases: generación de respuesta y posterior ejecución de `agent_graph.ainvoke()` para memoria, persistencia y guardrails.
 
 **Componentes backend**:
-- `services/agent/chat/models.py` — `ChatMessage`, `ChatSessionState`, `EventPayload`, builders `make_token_chunk()`, `make_generation_completed()`, `make_session_snapshot()`, `make_error()`.
-- `services/agent/chat/pubsub.py` — `ChatSessionPubSub` con `subscribe()`/`unsubscribe()`/`publish()`. Serialización JSON antes de encolar.
-- `services/agent/chat/streaming_rag.py` — `stream_generate_answer()`: wrapper streaming que llama a OpenAI con `stream=True`, construye contexto RAG desde chunks, soporta `memory_facts`, `system_role_message`, y timeout 30s.
-- `services/agent/chat/manager.py` — `ChatSessionManager` singleton: 4 dicts paralelos (`_sessions`, `_hubs`, `_tasks`, `_cancel_events`). `get_or_create_session()`, `handle_user_message()`, `handle_interrupt()` (con redirección), `stop_generation_only()` (solo stop, sin mensaje espurio), `close_session()`. `_run_agent_stream()` en dos fases: (1) `retrieve()` + `stream_generate_answer()` + pub/sub token a token, (2) `agent_graph.ainvoke()` con `answer` y `retrieved_chunks` pre-cargados para evitar regeneración. Chequeo de `cancel_event.is_set()` entre tokens. `memory_facts` obtenidos de `get_all_facts()`.
-- `services/api/routes/chat_ws.py` — `@router.websocket("/ws/chat")` con JWT via `?token=` (validación con `jose.decode`, `JWT_SECRET_KEY`, `JWT_ALGORITHM`). Validación extendida: `User.id` comparado como `int`, degradación controlada si DB no disponible. `stop_generation_only()` para interrupción sin redirección. Limpieza automática: `close_session()` cuando último suscriptor se desconecta.
-- `services/api/routes/__init__.py` — registro del router chat_ws.
-- `services/api/main.py` — montaje del endpoint WebSocket.
+- `services/agent/chat/models.py` — `ChatMessage`, `ChatSessionState`, `EventPayload` y constructores de eventos.
+- `services/agent/chat/pubsub.py` — `ChatSessionPubSub` con `subscribe()`, `unsubscribe()` y `publish()`.
+- `services/agent/chat/streaming_rag.py` — Streaming RAG, construcción del contexto y generación de respuestas.
+- `services/agent/chat/manager.py` — `ChatSessionManager`: gestión de sesiones, mensajes, interrupciones, cancelación y limpieza.
+- `services/api/routes/chat_ws.py` — Endpoint WebSocket `/ws/chat`, autenticación JWT y gestión de conexiones.
+- `services/api/routes/__init__.py` — Registro del router WebSocket.
+- `services/api/main.py` — Montaje del endpoint WebSocket.
 
 **Componentes frontend**:
-- `uis/backoffice/lib/wsClient.ts` — Clase `WSClient` con constructor `(token, sessionId, callbacks)`. `connect()` crea `WebSocket` con `?token=&session_id=` en URL. Reconexión con backoff exponencial (1s→2s→...→30s). `sendUserMessage()`, `sendInterrupt()`, `disconnect()`. Callbacks: `onToken`, `onCompleted`, `onInterrupted`, `onSnapshot`, `onError`, `onStatusChange`.
-- `uis/backoffice/lib/wsClient.ts` — `useWsChat` React hook: expone `messages`, `status`, `isConnected`, `sendMessage(text)`, `interrupt()`.
-- `uis/backoffice/app/compliance/page.tsx` — Página protegida con AuthGuard. Input + botón enviar. Historial de mensajes: usuario derecha, asistente izquierda con tokens renderizados en vivo. Interrupción automática al enviar nuevo mensaje mientras el agente responde. Badge "⏹ Interrumpido" con contenido parcial visible. Indicador verde/rojo de conexión.
-- `uis/backoffice/components/BackofficeHeader.tsx` — Enlace "Compliance Chat" añadido.
+- `uis/backoffice/lib/wsClient.ts` — Cliente WebSocket con reconexión mediante backoff exponencial, envío de mensajes e interrupciones.
+- `uis/backoffice/app/compliance/page.tsx` — Interfaz del chat Compliance con historial, streaming de respuestas e indicador de conexión.
+- `uis/backoffice/components/BackofficeHeader.tsx` — Enlace a Compliance Chat.
 
-**Protocolo WebSocket** (7 eventos nombrados, JSON bidireccional):
+**Protocolo WebSocket**:
+
 | Evento | Dirección | Descripción |
 |--------|-----------|-------------|
-| `user_message` | Cliente → Servidor | Nuevo mensaje del usuario: `data: {session_id, text}` |
-| `interrupt_requested` | Cliente → Servidor | Solicitud de interrupción: `data: {session_id, new_input}` |
-| `token_chunk` | Servidor → Cliente | Token del asistente: `data: {session_id, token, sequence, message_id}` |
-| `generation_completed` | Servidor → Cliente | Generación terminada: `data: {session_id, message_id}` |
-| `generation_interrupted` | Servidor → Cliente | Generación abortada: `data: {session_id, message_id, status: "interrupted"}` |
-| `session_snapshot` | Servidor → Cliente | Historial completo para rehidratación: `data: {session_id, messages: [...]}` |
-| `error` | Servidor → Cliente | Error: `data: {session_id, message}` |
+| `user_message` | Cliente → Servidor | Nuevo mensaje del usuario |
+| `interrupt_requested` | Cliente → Servidor | Solicitud de interrupción |
+| `token_chunk` | Servidor → Cliente | Fragmento de respuesta |
+| `generation_completed` | Servidor → Cliente | Generación completada |
+| `generation_interrupted` | Servidor → Cliente | Generación interrumpida |
+| `session_snapshot` | Servidor → Cliente | Historial para reconexión |
+| `error` | Servidor → Cliente | Notificación de error |
 
-**Estrategia de interrupción**: Dos caminos — `handle_interrupt(new_input)` con redirección (añade mensaje de usuario + nuevo turno) y `stop_generation_only()` solo stop (sin mensaje espurio). Ambos usan `_cancel_generation()`: `asyncio.Event` señaliza → `Task.cancel()` fuerza `CancelledError` → contenido parcial preservado con `status="interrupted"`.
+**Estrategia de interrupción**:
+- `handle_interrupt(new_input)` permite interrumpir la generación e iniciar un nuevo turno con el nuevo mensaje.
+- `stop_generation_only()` detiene la generación sin crear un mensaje de usuario artificial.
+- `_cancel_generation()` coordina la cancelación mediante `asyncio.Event` y `Task.cancel()`.
+- El contenido parcial generado puede conservarse con estado `interrupted`.
 
-**Reconexión y rehidratación**: Mismo `session_id` → `get_or_create_session()` retorna misma instancia → `session_snapshot` con historial completo. `thread_id = session_id` habilita rehidratación de checkpoint LangGraph al reconectar.
+**Reconexión y rehidratación**:
+- La sesión se identifica mediante `session_id`.
+- `get_or_create_session()` recupera la sesión existente.
+- `session_snapshot` permite reconstruir el historial al reconectar.
+- `thread_id = session_id` permite asociar el estado de LangGraph a la sesión.
 
-**Bugs corregidos en auditoría (Diciembre 2026)**:
-1. 🔴 **Type mismatch `User.id` vs `str(user_id)`**: `select(User).where(User.id == user_id)` comparaba int con str. Corregido: conversión a `int` antes de la query + validación `ValueError`.
-2. 🔴 **Fase 2 sobreescribía historial**: El grafo regeneraba respuesta distinta a la del stream y la guardaba en el historial. Corregido: pasar `accumulated_answer` y `chunks` al initial_state + guard en `node_generate_answer()` que salta si `answer` ya existe.
-3. 🟡 **`"[continuar]"` espurio en stop**: Interrupción sin `new_input` creaba mensaje falso. Corregido: nuevo `stop_generation_only()`.
-4. 🟡 **Memory leak**: `close_session()` nunca se llamaba. Corregido: cleanup automático cuando `subscriber_count == 0`.
-5. 🟢 **`memory_facts` siempre vacío**: Bloque de memoria en Fase 1 estaba vacío. Corregido: usar `get_all_facts(user_id=session.user_id)`.
-6. 🟢 **Sin timeout en LLM streaming**: Añadido `timeout=30` en llamada OpenAI.
+**Correcciones de auditoría**:
+1. Conversión y validación de `User.id` para evitar comparar identificadores enteros con cadenas.
+2. Protección contra sobrescritura del historial por una segunda generación del grafo.
+3. Implementación de `stop_generation_only()` para evitar mensajes artificiales.
+4. Limpieza de sesiones cuando se desconecta el último suscriptor.
+5. Recuperación de `memory_facts` mediante `get_all_facts()`.
+6. Configuración de timeout para la generación del proveedor LLM.
 
-#### Round 3 — Streaming RAG (Diciembre 2026): 5 correcciones de robustez
+**Round 3 — Streaming RAG: correcciones de robustez**:
+1. Cierre del response del proveedor al cancelar una tarea.
+2. Comprobación de cancelación inmediatamente después de crear el stream.
+3. Corrección del lenguaje de ownership en el docstring.
+4. Protección de `BucketBlocker.put()` y `put_sentinel()` frente a bloqueos indefinidos.
+5. Incorporación de 16 tests deterministas para cancelación, cierre de recursos y sincronización.
 
-| # | Corrección | Archivos | Descripción |
-|---|------------|----------|-------------|
-| 1 | **CancelledError cierra response** | `streaming_rag.py` | El handler `except asyncio.CancelledError` ahora llama a `_close_response(response_holder[-1])` antes de cancelar executor y cerrar bucket, desbloqueando al hilo si estaba bloqueado en la lectura del stream del proveedor. |
-| 2 | **Cancel check tras create()** | `streaming_rag.py` | En `_run_sync_stream()`, se verifica `cancel_signal.is_set()` inmediatamente después de `client.chat.completions.create()`. Si la cancelación ocurrió mientras `create()` estaba en curso, el response se cierra sin iterarlo. |
-| 3 | **Lenguaje de ownership en docstring** | `streaming_rag.py` | Cambio de "único propietario" a "propietario principal" porque tanto hilo como asyncio pueden cerrar el response (operación idempotente). |
-| 4 | **BucketBlocker put/put_sentinel con timeout** | `streaming_rag.py` | `put()` y `put_sentinel()` verifican `_closed` al inicio y en bucles con timeout (0.1s) polling `_closed_event` en lugar de bloqueo infinito. Retornan silenciosamente si el bucket está cerrado. |
-| 5 | **16 tests deterministas nuevos** | `test_chat_websocket.py` | 5 clases con 16 tests que usan sincronización directa (sin timing): `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker`. |
+**Tests WebSocket**:
+- `tests/pipelines/test_chat_websocket.py` — La documentación del Round 3 registra 51 tests: 35 originales y 16 adicionales.
+- Cobertura de serialización, estado de sesión, pub/sub, gestión de sesiones, interrupciones, reconexión, autenticación y cancelación.
 
-**Tests**: `tests/pipelines/test_chat_websocket.py` — **51 tests** (35 originales + 16 nuevos de Round 3) + suite completa **146 tests, 0 fallos**.
-- `TestWireFormat` (7), `TestChatSessionState` (7), `TestChatSessionPubSub` (5), `TestChatSessionManager` (4), `TestInterrupt` (3), `TestReconnection` (2), `TestWebSocketAuth` (3), `TestUserMessageFlow` (2), `TestSingleton` (2).
-- **Nuevos Round 3** (16 en 5 clases):
-  - `TestBucketBlockerPostClose` (4) — put/put_sentinel post-close, producer unblocked on close full queue.
-  - `TestCancelDuringCreate` (3) — cancel before/during create, no hanging threads.
-  - `TestCancelledErrorClosesResponse` (3) — CancelledError closes response, concurrent close safe, no response no failure.
-  - `TestNoOrphanResources` (2) — no hanging threads, no leaked asyncio tasks.
-  - `TestDeterministicBucketBlocker` (4) — put/put_sentinel with _closed, double close, close notifies consumer.
+**Limitaciones conocidas**:
+- `ChatSessionManager` utiliza memoria local; las sesiones se pierden al reiniciar el servidor.
+- El broadcast O(n) es adecuado para un número reducido de suscriptores por sesión.
+- El historial no dispone de persistencia propia en una base de datos.
+
+---
+
+### OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
+
+**✅ COMPLETADO — Auditoría completa de seguridad OWASP Top 10 con endurecimiento del servidor + revisión extendida. 23 vulnerabilidades corregidas en total.**
+
+**Documentos generados:**
+- `secure-ai-applications.md` — Reporte OWASP Top 10 completo (10 categorías × 3 lanes: backend, frontend, agente) con correcciones 4.1-4.20
+- `docs/security/server-hardening.md` — Documento de endurecimiento del servidor con evidencia reproducible
+
+**Vulnerabilidades corregidas (23 en total):**
+
+| # | OWASP | Vulnerabilidad | Corrección |
+|---|-------|---------------|------------|
+| 1 | A05 | CORS `allow_origins=["*"]` (API principal) | Whitelist de 4 orígenes |
+| 2 | A02 | JWT secret hardcodeado en `chat_ws.py` | Eliminado fallback `"dev-secret-key"` |
+| 3 | A02 | `.env` world-readable (666) | `chmod 600 .env` |
+| 4 | A01/A07 | Agent endpoints sin auth (3 endpoints) | `Depends(get_current_user)` |
+| 5 | A05 | Redis expuesto en `0.0.0.0:6379` | Puertos eliminados en docker-compose |
+| 6 | A05 | SSH PermitRootLogin=yes | `PermitRootLogin no` |
+| 7 | A05 | Sin firewall | iptables INPUT DROP por defecto |
+| 8 | A05 | SSH sin rate limiting | iptables rate limit (6/60s) |
+| 9 | A01/A05 | Sin usuario dedicado | `healthcore-ops` (uid=999) creado |
+| 10 | A02 | Project root permisos 777 | `chmod 750 .` |
+| 11 | A05 | Redis container sin restart | `docker stop healthcore-redis` |
+| 12 | A01/A07 | Agent endpoints sin role | `require_role("admin", "manager")` |
+| 13 | A05 | Redis sin requirepass | `--requirepass` condicional |
+| 14 | A01/A07 | Frontend sin role guard | AuthGuard con `ADMIN_ROUTES`/`STAFF_ROUTES` |
+| 15 | A07 | Tests no ejecutables | 24 tests reescritos (TestClient, sin sudo) |
+| 16 | A01 | OpenAPI /docs sin restricción | `/docs` env-gated |
+| 17 | A01 | RFP: 6/8 endpoints sin auth | `Depends(get_current_user)` |
+| 18 | A01 | Knowledge API sin auth | `Depends(get_current_user)` |
+| 19 | A01 | RAG API (3 endpoints) sin auth | `Depends(get_current_user)` |
+| 20 | A01/A05 | Incidents API sin auth (9 endpoints) + CORS `["*"]` | Nuevo `auth.py` + whitelist |
+| 21 | A05 | Flower sin REDIS_PASSWORD | Variable agregada al environment |
+| 22 | A01 | Tasks route sin auth | `Depends(get_current_user)` |
+| 23 | A07 | Frontend roles inconsistentes | `/rfp`, `/telemetry` como STAFF_ROUTES |
+
+**Endurecimiento del servidor (6 medidas):**
+- `PermitRootLogin no` — ✅ `grep PermitRootLogin /etc/ssh/sshd_config` → `no`
+- Usuario `healthcore-ops` (uid=999) — ✅ `id healthcore-ops`
+- Firewall iptables (INPUT DROP, solo SSH:2222 desde internet) — ✅ Activo
+- SSH rate limiting (6 conexiones/60s) — ✅ Reglas iptables 13-14
+- Project root permisos 750 — ✅ `stat -c '%a' .` → 750
+- Reglas firewall persistentes — ✅ Guardadas en `/etc/iptables.rules`
+
+**Tests:**
+- Tests de seguridad: **24 passed, 1 skip** (firewall condicional)
+- Suite completa: **492 passed, 1 skip, 0 failures** — sin regresiones
+
+**Archivos creados/modificados (oleada completa):**
+| Archivo | Acción | Descripción |
+|---------|--------|-------------|
+| `secure-ai-applications.md` | ✅ Modificado | Reporte OWASP + 20 correcciones documentadas |
+| `docs/security/server-hardening.md` | ✅ Creado | Endurecimiento del servidor |
+| `services/incidents-api/auth.py` | ✅ **NUEVO** | Validación JWT ligera |
+| `services/incidents-api/routes/incidents.py` | ✅ Modificado | Auth en 9 endpoints |
+| `services/incidents-api/main.py` | ✅ Modificado | CORS whitelist |
+| `services/api/routes/rfp.py` | ✅ Modificado | Auth en 6 endpoints |
+| `services/api/routes/knowledge.py` | ✅ Modificado | Auth + import duplicado eliminado |
+| `services/api/routes/rag.py` | ✅ Modificado | Auth en 3 endpoints |
+| `services/api/routes/tasks.py` | ✅ Modificado | Auth en GET /tasks/{task_id} |
+| `services/api/main.py` | ✅ Modificado | CORS whitelist + docs env-gated |
+| `services/api/routes/chat_ws.py` | ✅ Modificado | JWT sin fallback hardcodeado |
+| `services/agent/routes.py` | ✅ Modificado | Auth JWT + `require_role()` |
+| `docker-compose.yml` | ✅ Modificado | Redis sin puertos + REDIS_PASSWORD en flower |
+| `uis/backoffice/components/AuthGuard.tsx` | ✅ Modificado | Roles consistentes |
+| `tests/security/conftest.py` | ✅ **NUEVO** | sys.path para TestClient |
+| `tests/security/test_agent_auth.py` | ✅ Creado/Modificado | 8 tests de rol |
+| `tests/security/test_cors.py` | ✅ Creado/Modificado | 4 tests CORS |
+| `tests/security/test_env_permissions.py` | ✅ Creado | 4 tests permisos |
+| `tests/security/test_redis_not_exposed.py` | ✅ Creado/Modificado | 3 tests Redis |
+| `tests/security/test_jwt_no_fallback.py` | ✅ Creado/Modificado | 3 tests JWT + require_role |
+| `tests/security/test_redis_config.py` | ✅ **NUEVO** | 3 tests config Redis |
+
+---
 
 **Auditoría**: ✅ **6/7 criterios de aceptación cumplidos** totalmente:
 1. ✅ Token streaming en vivo (`token_chunk` → renderizado token por token)
@@ -100,12 +182,56 @@
 | `uis/backoffice/lib/wsClient.ts` | ✅ Creado | Cliente WebSocket con backoff, interrupt |
 | `uis/backoffice/app/compliance/page.tsx` | ✅ Creado | UI de chat compliance |
 | `uis/backoffice/components/BackofficeHeader.tsx` | ✅ Modificado | Enlace a Compliance Chat |
-| `tests/pipelines/test_chat_websocket.py` | ✅ Modificado (ampliado) | 51 tests (35 originales + 16 Round 3) — incluye `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker` |
+| `tests/pipelines/test_chat_websocket.py` | ✅ Modificado (ampliado) | 51 tests (35 originales + 16 Round 3), incluyendo pruebas de cancelación y limpieza de recursos |
+| `scripts/seed_test_user.py` | ✅ Creado | Crea test user para chat |
 | `scripts/seed_test_user.py` | ✅ Creado | Crea test user para chat |
 
 **Limitaciones conocidas**: `ChatSessionManager` en memoria — las sesiones se pierden al reiniciar el servidor. Broadcast O(n) funciona para pocos suscriptores por sesión (supervisor + staff). Historial sin persistencia en base de datos.
 
 ---
+
+### OWASP Top 10 Security Audit — Fase 2: Role Control, Redis Auth, Frontend Guards & Tests (2026-12-01)
+
+**✅ COMPLETADO — 5 vulnerabilidades corregidas, todos los tests de seguridad habilitados y pasando.**
+
+**Resumen**: Se revisaron 5 errores reportados del documento `secure-ai-applications.md` y se implementaron correcciones:
+
+| # | Vulnerabilidad | Corrección | Archivos modificados |
+|---|---------------|------------|---------------------|
+| 1 | Endpoints del agente no verifican rol del usuario | `require_role("admin", "manager")` como dependencia FastAPI | `services/api/security.py`, `services/agent/routes.py` |
+| 2 | Frontend no protege rutas por rol | `ADMIN_ROUTES` y `STAFF_ROUTES` en AuthGuard + banner de error | `uis/backoffice/components/AuthGuard.tsx`, `uis/backoffice/app/page.tsx` |
+| 3 | Redis sin autenticación | `--requirepass` condicional en docker-compose | `docker-compose.yml` |
+| 4 | Redis password no propagada a servicios | `REDIS_PASSWORD` en environment de backend, incidents, flower, celery-worker | `docker-compose.yml`, `services/celery_app.py` |
+| 5 | Tests de seguridad no ejecutables | Reescritos con TestClient, sin sudo, con seed de usuarios en TinyDB | 7 archivos (tests + conftest) |
+
+**Detalles técnicos**:
+- `require_role(*roles)` devuelve una función de dependencia FastAPI que llama a `get_current_user` primero, luego verifica `current_user.role not in roles` y lanza 403 FORBIDDEN si no coincide.
+- `AuthGuard.tsx` define dos arrays de rutas protegidas: `ADMIN_ROUTES` (rfp, telemetry, incidents-manager) y `STAFF_ROUTES` (compliance, incidents, reporting, suppliers, knowledge, inventory). Redirección con `?error=role_required_*`.
+- Redis ahora solo acepta conexiones con contraseña cuando `REDIS_PASSWORD` está definida en el entorno. `services/celery_app.py` auto-inyecta la password en `REDIS_URL`.
+- Tests: `conftest.py` nuevo con ajuste de `sys.path`, eliminado `__init__.py` que shadoweaba el módulo `security` de la API.
+
+**Tests**:
+| Suite | Resultado |
+|-------|-----------|
+| `tests/security/` (24 tests) | ✅ 24 pass, 1 skip (firewall) |
+| Suite completa root | ✅ 492 pass, 1 skip, 0 failures |
+| API service tests | ✅ Sin regresiones |
+
+**Archivos modificados** (10):
+- `services/api/security.py` — Añadido `require_role()`
+- `services/agent/routes.py` — Cambiado `get_current_user` → `require_role("admin", "manager")`
+- `uis/backoffice/components/AuthGuard.tsx` — Role-based route protection
+- `uis/backoffice/app/page.tsx` — Error banner para role denials
+- `docker-compose.yml` — Redis `--requirepass` condicional + REDIS_PASSWORD en servicios
+- `services/celery_app.py` — Auto-inyección de password en REDIS_URL
+- `tests/security/conftest.py` — NUEVO: sys.path para app FastAPI
+- `tests/security/test_agent_auth.py` — Reescrito: 8 tests con TestClient + seed users
+- `tests/security/test_cors.py` — Reescrito: 4 tests con TestClient
+- `tests/security/test_redis_not_exposed.py` — Sin sudo en tests principales
+- `tests/security/test_jwt_no_fallback.py` — Añadido test_require_role_exists
+- `tests/security/test_redis_config.py` — NUEVO: requirepass + propagación
+- `tests/security/__init__.py` — Eliminado (shadow module)
+- `secure-ai-applications.md` — Actualizado con correcciones 4.12-4.15
 
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27)
 
