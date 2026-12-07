@@ -2,6 +2,9 @@
 
 Comunicación en tiempo real implementado para HealthCore mediante 2 fases: Notificaciones SSE y Websocket.
 
+> **Proyecto:** Notificación en tiempo real de tickets RFP vía Server-Sent Events
+> **Estado:** ✅ Implementado — 2 eventos SSE, dashboard con reconexión, backoff progresivo, recuperación vía Last-Event-ID + refetch
+
 ---
 ## Notificaciones SSE
 
@@ -334,7 +337,7 @@ La separación es:
 
 | Mecanismo | Propósito | Implementación |
 |-----------|-----------|----------------|
-| **Abort del stream** | Detener la generación de tokens en curso porque el usuario quiere redirigir | Se señaliza `asyncio.Event` de cancelación y se cancela la `asyncio.Task` que ejecuta el streaming. El generador asíncrono lanza `asyncio.CancelledError`, que se captura limpiamente. Los tokens ya emitidos se preservan como contenido parcial. |
+| **Abort del stream** | Detener la generación de tokens en curso porque el usuario quiere redirigir | Se señaliza `asyncio.Event` de cancelación y se cancela la `asyncio.Task` que ejecuta `agent_graph.astream_events(version="v2")`. El generador asíncrono lanza `asyncio.CancelledError`, que se captura limpiamente. Los tokens ya emitidos se preservan como contenido parcial. |
 | **LangGraph interrupt()** | Pausar el grafo en un punto determinado para esperar una entrada humana (ej. aprobación de un departamento en el pipeline RFP) | No se usa en este flujo de chat. Si en el futuro el Compliance Assistant necesitara una pausa de grafo (esperar una confirmación), se añadiría como nodo `interrupt()` independiente del stream de tokens. |
 
 **Flujo de abort:**
@@ -344,7 +347,8 @@ La separación es:
 3. El mensaje parcial del asistente se marca como `status: "interrupted"` y se persiste en el historial de la sesión — los tokens ya mostrados **no se pierden**.
 4. El backend envía `{"event": "generation_interrupted", "data": {"message_id": "...", "status": "interrupted"}}` al cliente.
 5. El nuevo input del usuario se encola como un nuevo mensaje en el historial (`role: "user"`).
-6. Se arranca **un nuevo turno** del asistente: se invoca de nuevo el streaming con el estado actualizado (que incluye el mensaje interrumpido como parte del historial y el nuevo input del usuario como pregunta).
+5. El nuevo input del usuario se encola como un nuevo mensaje en el historial (`role: "user"`).
+6. Se arranca **un nuevo turno** del asistente: se invoca de nuevo `agent_graph.astream_events(version="v2")` con el estado actualizado (que incluye el mensaje interrumpido como parte del historial y el nuevo input del usuario como pregunta).
 
 ### 2. Arquitectura del Sistema
 
@@ -369,8 +373,8 @@ La separación es:
 │  ┌─────────────────────────────────────────────────────────────┐ │
 │  │  WebSocket Handler (routes/chat_ws.py)                      │ │
 │  │  ┌──────────────┐ ┌────────────────┐ ┌──────────────────┐   │ │
-│  │  │ Auth (JWT    │ │ ChatSession    │ │ Streaming RAG    │   │ │
-│  │  │ query string)│ │ Manager        │ │ (stream=True)    │   │ │
+│  │  │ Auth (JWT    │ │ ChatSession    │ │ Streaming Agent  │   │ │
+│  │  │ query string)│ │ Manager        │ │ (LangGraph)      │   │ │
 │  │  │ + DB check   │ │ (session store)│ │ + pub/sub        │   │ │
 │  │  └──────────────┘ └────────────────┘ └──────────────────┘   │ │
 │  └─────────────────────────────────────────────────────────────┘ │
@@ -379,20 +383,15 @@ La separación es:
 │  ┌─────────────────────────────────────────────────────────────┐ │
 │  │  ChatSessionPubSub Hub (por sesión)                         │ │
 │  │  Canal: chat.<session_id>                                   │ │
-│  │  - 1 producer: tarea asyncio que llama a LLM con stream=True│ │
+│  │  - 1 producer: tarea asyncio que ejecuta                   │ │
+│  │    agent_graph.astream_events(version="v2")                 │ │
 │  │  - N consumers: WebSockets suscritos al canal               │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 │              │                                                   │
 │              ▼                                                   │
 │  ┌─────────────────────────────────────────────────────────────┐ │
-│  │  Streaming RAG (services/agent/chat/streaming_rag.py)       │ │
-│  │  OpenAI stream=True → token_chunk (pub/sub)                 │ │
-│  └─────────────────────────────────────────────────────────────┘ │
-│              │                                                   │
-│              ▼                                                   │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │  Fase 2: Grafo LangGraph (services/agent/graph.py)          │ │
-│  │  ainvoke → memoria + guardrails (respuesta no re-emitida)   │ │
+│  │  Agente LangGraph (services/agent/graph.py)                 │ │
+│  │  astream_events(version="v2") → token_chunk                 │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -429,56 +428,38 @@ class ChatSessionState(BaseModel):
 
 #### 3.3 ChatSessionManager — Gestor de sesiones (`services/agent/chat/manager.py`)
 
-- Singleton (mismo patrón que `SSEManager` para SSE).
+- Singleton (mismo patrón que `SSEManager` de la Parte 1).
 - `get_or_create_session(session_id, user_id)`: crea o recupera una sesión.
-- `handle_user_message(session_id, text)`: añade el mensaje del usuario al historial y arranca una tarea asyncio para la generación.
-- `handle_interrupt(session_id, new_input)`: cancela la tarea actual, preserva el contenido parcial y arranca un nuevo turno.
+- `handle_user_message(session_id, text)`: añade el mensaje del usuario al historial y arranca una tarea asyncio que ejecuta el agente LangGraph en modo streaming (vía `astream_events(version="v2")`) y publica tokens en el pub/sub.
+- `handle_interrupt(session_id, new_input)`: cancela la tarea actual, preserva el contenido parcial, marca el mensaje como `interrupted` y arranca un nuevo turno.
+- `get_snapshot(session_id)`: devuelve el historial completo de mensajes (para rehidratación).
+
+#### 3.4 WebSocket Handler (`services/api/routes/chat_ws.py`)
+
+- `GET /ws/chat`: endpoint WebSocket.
+- **Handshake**: extrae `?token=` de query string y valida el JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. No tiene fallback hardcodeado: si la variable de entorno no existe, rechaza la conexión con código `WS_1008_POLICY_VIOLATION`. Rechaza antes de `accept()` si falta o es inválido.
+- **Autenticación extendida**: además de validar la firma JWT, `_verify_token` consulta la base de datos para verificar que el usuario (`sub`) existe y está activo (`is_active`). Si la base de datos no está disponible, permite la conexión con el payload JWT (degradación controlada con log de advertencia).
+- **Ligadura a sesión**: query param `session_id` para ligar el socket a un hilo de conversación. El mismo valor se usa como `thread_id` de LangGraph para habilitar la rehidratación del checkpoint al reconectar.
+- **Mensajes entrantes**:
+  - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
+  - `interrupt_requested`: cancela la generación actual, preserva el contenido parcial y arranca un nuevo turno.
+- **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
 - `get_snapshot(session_id)`: devuelve el historial completo de mensajes (para rehidratación).
 
 **Streaming en dos fases (`_run_agent_stream`):**
 1. **Fase 1 — Streaming real token a token:** Recupera contexto RAG vía `retrieve()`, construye el prompt y llama al LLM con `stream=True`. Cada token se publica individualmente por pub/sub como `token_chunk`. El usuario ve la respuesta mientras se genera.
 2. **Fase 2 — Grafo completo:** Ejecuta `agent_graph.ainvoke()` para que el grafo procese memoria (auto-evaluación, propuestas) y guardrails de salida. La respuesta no se re-emite (ya se mostró en Fase 1), pero el grafo corre completo para mantener checkpoints y trazas.
 
-##### 3.3.1 Streaming RAG — `streaming_rag.py`
-
-**Arquitectura**: El LLM (OpenAI sync client) se ejecuta en un hilo separado vía `run_in_executor` para no bloquear el event loop. La comunicación entre el hilo productor y el generador asíncrono se realiza mediante `_BucketBlocker`, una cola thread-safe acotada (`queue.Queue`) con señalización eficiente vía `loop.call_soon_threadsafe` + `asyncio.Event`.
-
-**_BucketBlocker**:
-- `put(token)` y `put_sentinel()` se llaman desde el hilo; usan `queue.put_nowait()` con reintento ante cola llena, y polling de `_closed_event` con timeout 0.1s en lugar de bloqueo infinito. Si el bucket está cerrado, retornan silenciosamente.
-- `async_get()` se llama desde asyncio; usa un patrón de **doble verificación** (*double-check*): limpia el notifier al inicio → `get_nowait()` → si vacío, reconfirma que sigue vacío → solo entonces espera `notifier.wait()`. Esto elimina la carrera entre `clear()` y `get_nowait()`.
-- `close()`: setea `_closed` y `_closed_event`, despierta al consumidor, vacía elementos pendientes.
-
-**Cancelación en dos niveles**:
-1. **Nivel público** (`asyncio.Event` recibido como `cancel_event`): el manager lo setea al recibir `interrupt_requested`.
-2. **Watcher task** (`_watch_cancel`): tanque asíncrono que espera `cancel_event.wait()`, propaga al hilo via `cancel_signal` (threading.Event) y cierra el `response` del proveedor para desbloquear al hilo si está bloqueado en lectura.
-3. **Nivel hilo** (`cancel_signal` threading.Event): verificado ANTES de `create()`, INMEDIATAMENTE DESPUÉS de `create()`, y en cada iteración del stream.
-
-**_run_sync_stream** (hilo en executor):
-- Verifica `cancel_signal` antes de crear el response, tras `create()` (si cancelaron durante la creación, el response se cierra sin iterar), y en cada chunk.
-- `_close_response()`: cierra el objeto response del proveedor si tiene `close()`. Es **idempotente** — seguro llamarlo múltiples veces (el hilo lo cierra en `finally`; el lado asíncrono puede cerrarlo excepcionalmente durante cancelación).
-- El `finally` cierra el response ANTES de enviar el centinela (`put_sentinel`), garantizando que incluso si put_sentinel falla, el response queda cerrado.
-- Si hay error del proveedor, lo captura y lo propaga via `error_holder` para que el generador lance `StreamError`.
-
-**Flujo completo** (Round 3 — 5 correcciones aplicadas):
-
-| # | Corrección | Descripción |
-|---|-------------|-------------|
-| 1 | **CancelledError cierra response** | El handler `except asyncio.CancelledError` en `stream_generate_answer()` ahora llama a `_close_response(response_holder[-1])` antes de cancelar executor y cerrar bucket. Sin esto, el hilo quedaba bloqueado en la lectura del stream del proveedor sin poder ser interrumpido. |
-| 2 | **Cancel check tras create()** | Si la cancelación ocurre durante `client.chat.completions.create()`, el response se acaba de recibir y debe cerrarse sin iterarlo. La verificación `if cancel_signal.is_set(): return` inmediatamente después de `create()` lo garantiza. El response se cierra en el `finally` de `_run_sync_stream`. |
-| 3 | **Docstring de ownership** | `_run_sync_stream` cambió de "único propietario" a "propietario principal" del response, porque tanto el hilo como el lado asíncrono pueden cerrarlo (operación idempotente gracias a `_close_response`). |
-| 4 | **BucketBlocker put/put_sentinel con timeout** | Las versiones anteriores usaban `queue.put()` bloqueante que podía dejar al productor atascado para siempre si el consumidor desaparecía. Ahora verifican `_closed` al inicio y en bucles con timeout (0.1s) haciendo polling de `_closed_event`. Si el bucket está cerrado, retornan silenciosamente. |
-| 5 | **16 tests deterministas nuevos** | 5 clases en `test_chat_websocket.py` que usan sincronización directa (sin timing): `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker`. |
-
 #### 3.4 WebSocket Handler (`services/api/routes/chat_ws.py`)
 
 - `GET /ws/chat`: endpoint WebSocket.
-- **Handshake**: extrae `?token=` de query string, valida JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. **No tiene fallback hardcodeado** — si la variable de entorno no existe, rechaza la conexión con código `WS_1008_POLICY_VIOLATION`. Rechaza antes de `accept()` si falta/es inválido.
+- **Handshake**: extrae `?token=` de query string y valida el JWT con `jose.decode` y `JWT_SECRET_KEY`/`JWT_ALGORITHM`. No tiene fallback hardcodeado: si la variable de entorno no existe, rechaza la conexión con código `WS_1008_POLICY_VIOLATION`. Rechaza antes de `accept()` si falta o es inválido.
 - **Autenticación extendida**: además de validar la firma JWT, `_verify_token` consulta la base de datos para verificar que el usuario (`sub`) existe y está activo (`is_active`). Si la base de datos no está disponible, permite la conexión con el payload JWT (degradación controlada con log de advertencia).
-- **Ligadura a sesión**: query param `session_id` para ligar el socket a un hilo de conversación. El mismo valor se usa como `thread_id` de LangGraph para habilitar rehidratación del checkpoint al reconectar.
+- **Ligadura a sesión**: query param `session_id` para ligar el socket a un hilo de conversación. El mismo valor se usa como `thread_id` de LangGraph para habilitar la rehidratación del checkpoint al reconectar.
 - **Mensajes entrantes**:
   - `user_message`: encola un nuevo mensaje de usuario y arranca generación.
-  - `interrupt_requested`: cancela generación actual, preserva contenido parcial (no se pierden los tokens ya mostrados), arranca nuevo turno.
-- **Eventos salientes** (formato JSON con eventos y payloads estructurados):
+  - `interrupt_requested`: cancela la generación actual, preserva el contenido parcial y arranca un nuevo turno.
+- **Eventos salientes** (formato JSON, misma disciplina de nombres que el BRIEFING):
   - `token_chunk`: un token del asistente.
   - `generation_completed`: fin de generación exitosa.
   - `generation_interrupted`: generación abortada por usuario.
@@ -535,15 +516,14 @@ class ChatSessionState(BaseModel):
 | `services/agent/chat/__init__.py` | ✅ Creado | Init del paquete chat |
 | `services/agent/chat/models.py` | ✅ Creado | Modelos ChatMessage, ChatSessionState, payloads de eventos |
 | `services/agent/chat/pubsub.py` | ✅ Creado | ChatSessionPubSub — hub pub/sub por sesión |
-| `services/agent/chat/manager.py` | ✅ Creado (modificado) | ChatSessionManager — singleton gestor de sesiones con streaming en dos fases (Fase 1: streaming real + Fase 2: grafo completo) |
-| `services/agent/chat/streaming_rag.py` | ✅ **Creado** | Streaming RAG wrapper — llama al LLM con `stream=True` y emite tokens uno por uno |
-| `services/api/routes/chat_ws.py` | ✅ Creado (modificado) | Endpoint WebSocket `/ws/chat` con JWT auth (sin fallback hardcodeado), validación de usuario en DB y streaming token a token |
+| `services/agent/chat/manager.py` | ✅ Creado (modificado) | ChatSessionManager — singleton gestor de sesiones con streaming del agente LangGraph |
+| `services/api/routes/chat_ws.py` | ✅ Creado (modificado) | Endpoint WebSocket `/ws/chat` con autenticación JWT y streaming token a token |
 | `services/api/routes/__init__.py` | ✅ Modificado | Registro del router chat_ws |
 | `services/api/main.py` | ✅ Modificado | Montaje del WebSocket endpoint |
 | `uis/backoffice/lib/wsClient.ts` | ✅ Creado | Cliente WebSocket con backoff, interrupt, rehidratación |
 | `uis/backoffice/app/compliance/page.tsx` | ✅ Creado | Página de chat compliance con tokens en vivo |
 | `uis/backoffice/components/BackofficeHeader.tsx` | ✅ Modificado | Enlace a Compliance Chat |
-| `tests/pipelines/test_chat_websocket.py` | ✅ Creado (ampliado) | Tests de contrato WebSocket (35 originales + 16 Round 3) — incluye `TestBucketBlockerPostClose`, `TestCancelDuringCreate`, `TestCancelledErrorClosesResponse`, `TestNoOrphanResources`, `TestDeterministicBucketBlocker` |
+| `tests/pipelines/test_chat_websocket.py` | ✅ Creado (ampliado) | Tests de contrato WebSocket (35 originales + 16 Round 3), incluyendo pruebas de cancelación, cierre de recursos y comportamiento determinista de BucketBlocker |
 
 ### 7. Limitaciones Conocidas
 

@@ -21,7 +21,7 @@ from models import (
     Token,
     User,
 )
-from security import (
+from services.api.security import (
     create_access_token,
     create_reset_token,
     create_reset_token_expiry,
@@ -36,7 +36,15 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post("/login", response_model=Token)
-def login(payload: LoginRequest) -> Token:
+def login(payload: LoginRequest, request: Request) -> Token:
+    # Rate limiting por email para login (previene ataques de fuerza bruta)
+    if not rate_limiter.check_rate_limit(payload.email):
+        signal("auth_login_rate_limited", {"application": "backoffice"})
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Demasiados intentos. Intenta de nuevo más tarde.",
+        )
+
     user = user_service.get_user_by_email(payload.email)
     if user is None or not user.is_active or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(

@@ -1,6 +1,7 @@
 """Modelos Pydantic para el chat en tiempo real del Compliance Assistant.
 
 Define las estructuras de datos del protocolo WebSocket:
+Sigue el BRIEFING de CONTEXT.md § "HealthCore: Sistemas en Tiempo Real (Parte 2)":
   - ChatSession → session_id, agent_id, user_id, status, messages
   - Eventos: token_chunk, generation_completed, generation_interrupted,
     session_snapshot, user_message, interrupt_requested, error

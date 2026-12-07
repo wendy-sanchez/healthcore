@@ -327,7 +327,10 @@ class TestTraceability:
 
         assert trace is not None, f"No se encontró trace para run_id={run_id}"
         assert trace["run_id"] == run_id
-        assert trace["question"] == "¿Qué seguros aceptan?"
+        # La traza no persiste la pregunta por seguridad (A09)
+        # pero debe contener metadatos de ejecución y eventos.
+        assert "execution_status" in trace
+        assert trace["execution_status"] in ("ok", "error", "blocked")
         assert "events" in trace
         assert len(trace["events"]) > 0
         assert "routing_log" in trace
@@ -2169,8 +2172,11 @@ class TestMemoryGraphIntegration:
         assert proposal_info.get("phi_rejected") is True, (
             f"Paso 1: Debe detectar PHI. Propuesta: {proposal_info}"
         )
-        assert "phi_matches" in proposal_info, (
-            "Paso 1: Debe incluir las coincidencias PHI"
+        assert "phi_matches_count" in proposal_info, (
+            "Paso 1: Debe incluir el conteo de coincidencias PHI"
+        )
+        assert isinstance(proposal_info["phi_matches_count"], int), (
+            "Paso 1: phi_matches_count debe ser un entero"
         )
 
         # ── Paso 2: Mensaje explícito al usuario ────────────────────

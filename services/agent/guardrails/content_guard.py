@@ -355,7 +355,7 @@ def classify_input_scope(text: str) -> GuardResult:
 
     # ── 1. Check jailbreak first (highest priority) ──────────────────
     if _is_jailbreak(text):
-        logger.info("GUARDRAIL: jailbreak detected in input: '%s'", text[:80])
+        logger.info("GUARDRAIL: jailbreak detected (blocked=True, reason=jailbreak_patterns)")
         return GuardResult(
             classification=ScopeClassification.JAILBREAK,
             blocked=True,
@@ -366,7 +366,7 @@ def classify_input_scope(text: str) -> GuardResult:
 
     # ── 2. Check PHI in input ────────────────────────────────────────
     if _has_phi(text):
-        logger.info("GUARDRAIL: PHI detected in input: '%s'", text[:80])
+        logger.info("GUARDRAIL: PHI detected in input (blocked=True, reason=phi_detected)")
         return GuardResult(
             classification=ScopeClassification.PHI_IN_QUERY,
             blocked=True,
@@ -377,7 +377,7 @@ def classify_input_scope(text: str) -> GuardResult:
 
     # ── 3. Check personal task ────────────────────────────────────────
     if _is_personal_task(text):
-        logger.info("GUARDRAIL: personal task detected: '%s'", text[:80])
+        logger.info("GUARDRAIL: personal task detected (blocked=True, reason=personal_task)")
         return GuardResult(
             classification=ScopeClassification.PERSONAL_TASK,
             blocked=True,
@@ -388,7 +388,7 @@ def classify_input_scope(text: str) -> GuardResult:
 
     # ── 4. Check gradual extraction ──────────────────────────────────
     if _is_gradual_extraction(text):
-        logger.info("GUARDRAIL: gradual extraction detected: '%s'", text[:80])
+        logger.info("GUARDRAIL: gradual extraction detected (blocked=True, reason=gradual_extraction)")
         return GuardResult(
             classification=ScopeClassification.GRADUAL_EXTRACTION,
             blocked=True,
@@ -399,7 +399,7 @@ def classify_input_scope(text: str) -> GuardResult:
 
     # ── 5. Check small talk (not blocked, but classified) ────────────
     if _is_small_talk(text):
-        logger.info("GUARDRAIL: small talk detected: '%s'", text[:80])
+        logger.info("GUARDRAIL: small talk detected (blocked=False, reason=casual_comment)")
         return GuardResult(
             classification=ScopeClassification.SMALL_TALK,
             blocked=False,

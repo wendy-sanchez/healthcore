@@ -14,15 +14,19 @@ Uso desde el cliente:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
+from services.api.security import get_current_user
 from services.celery_app import celery_app
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
 @router.get("/{task_id}")
-def get_task_status(task_id: str):
+def get_task_status(
+    task_id: str,
+    _user = Depends(get_current_user),
+):
     """Consulta el estado actual de una tarea asíncrona.
 
     Args:

@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from data.process.rag import setup as index_corpus
 from data.pipelines.rag import retrieve, generate_answer
+from services.api.security import get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,10 @@ class HealthResponse(BaseModel):
 
 
 @router.post("/query", response_model=QueryResponse)
-def query_knowledge_base(req: QueryRequest) -> QueryResponse:
+def query_knowledge_base(
+    req: QueryRequest,
+    _user = Depends(get_current_user),
+) -> QueryResponse:
     """Answer a question using the HealthCore knowledge base (RAG).
 
     Uses ``retrieve()`` + ``generate_answer()`` separately (rather than
@@ -110,7 +114,9 @@ def query_knowledge_base(req: QueryRequest) -> QueryResponse:
 
 
 @router.get("/health", response_model=HealthResponse)
-def health_check() -> HealthResponse:
+def health_check(
+    _user = Depends(get_current_user),
+) -> HealthResponse:
     """Check that the Qdrant collection exists and has points."""
     from urllib.parse import urlparse
     import os
@@ -141,7 +147,9 @@ def health_check() -> HealthResponse:
 
 
 @router.post("/setup", status_code=201)
-def setup_knowledge_base() -> dict:
+def setup_knowledge_base(
+    _user = Depends(get_current_user),
+) -> dict:
     """(Re)index the knowledge base: chunk, embed, and load into Qdrant.
 
     This is idempotent via clean-and-reload strategy.
