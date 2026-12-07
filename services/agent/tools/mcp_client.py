@@ -132,8 +132,8 @@ async def _ensure_session() -> ClientSession:
         logger.info("Sesión MCP inicializada correctamente.")
         return _session
 
-    except Exception as exc:
-        logger.error("Error al crear sesión MCP: %s", exc)
+    except Exception:
+        logger.error("Error al crear sesión MCP (connection_error)")
         _session = None
         _session_initialized = False
         raise
@@ -190,9 +190,9 @@ async def _call_tool(tool_name: str, arguments: dict[str, Any] | None = None) ->
         # tool.ainvoke() devuelve (content, artifact)
         # donde content es str | list | ToolMessage | Command
         result = await tool.ainvoke(arguments or {})
-    except Exception as exc:
-        logger.warning("Error invocando tool MCP '%s' via langchain-mcp-adapters: %s", tool_name, exc)
-        return {"error": f"Error en tool MCP '{tool_name}': {exc}"}
+    except Exception:
+        logger.warning("Error invocando tool MCP '%s' via langchain-mcp-adapters (tool_error)", tool_name)
+        return {"error": f"Error en tool MCP '{tool_name}': fallo interno del servidor"}
 
     # Normalizar el resultado al formato que esperan los nodos del grafo
     return _normalize_tool_result(tool_name, result)
@@ -219,8 +219,7 @@ def _normalize_tool_result(tool_name: str, result: Any) -> dict[str, Any]:
 
     # ToolMessage con error
     if hasattr(result, "status") and getattr(result, "status", None) == "error":
-        error_msg = getattr(result, "content", str(result))
-        return {"error": str(error_msg)}
+        return {"error": "Error en tool externa (servicio no disponible)"}
 
     # Texto plano
     if isinstance(result, str):

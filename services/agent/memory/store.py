@@ -449,15 +449,14 @@ def add_fact(
     phi_safe, phi_matches = validate_phi_safe(content)
     if not phi_safe:
         logger.warning(
-            "add_fact rechazado por PHI: %s. Content: '%s'",
-            phi_matches,
-            content[:80],
+            "add_fact rechazado por PHI (%d coincidencias)",
+            len(phi_matches),
         )
         _record_audit(
             event_type="phi_rejected",
             run_id=source_run_id,
-            proposal={"proposal": content, "category": category},
-            detail=f"add_fact rechazó escritura por PHI: {phi_matches}",
+            proposal=None,
+            detail="add_fact rechazó escritura por PHI",
         )
         return None
 

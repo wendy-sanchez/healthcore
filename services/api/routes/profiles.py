@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 import user_service
 from models import Profile, ProfilePublic, ProfileUpdate, User
-from security import get_current_user
+from services.api.security import get_current_user
 
 router = APIRouter(prefix="/profiles", tags=["profiles"])
 

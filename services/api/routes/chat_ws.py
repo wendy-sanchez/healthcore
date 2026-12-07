@@ -15,6 +15,12 @@ Autenticación:
 Seguridad:
   - No se permite PHI (información de pacientes) en ningún mensaje
   - El session_id se liga al user_id del token
+  - Los errores de autenticación o de base de datos rechazan la conexión
+  - Se validan la estructura y el tamaño de los mensajes recibidos
+
+Nota:
+  - La validación estructural de este endpoint no sustituye un detector
+    específico de PHI (información sanitaria identificable).
 """
 
 from __future__ import annotations
@@ -34,13 +40,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
 
+# ---------------------------------------------------------------------------
+# JWT helpers
+# ---------------------------------------------------------------------------
+
+
 def _get_jwt_secret() -> str:
     """Retorna la clave secreta JWT desde las variables de entorno.
 
-    No existe secreto hardcodeado — si la variable de entorno no está
+    No existe secreto hardcodeado â€” si la variable de entorno no está
     configurada, la conexión será rechazada. Seguridad por diseño.
     """
     import os
+
     secret = os.getenv("JWT_SECRET_KEY")
     if not secret:
         raise ValueError(
@@ -64,11 +76,21 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
       2. El usuario referido por ``sub`` existe en la base de datos.
       3. El usuario está activo (no deshabilitado).
 
-    Devuelve None si alguna validación falla.
+    Por seguridad, si la base de datos no está disponible o la verificación
+    del usuario falla, se rechaza la conexión (no hay degradación controlada
+    que permita conexiones sin verificar).
     """
     try:
         from jose import jwt
+        from sqlmodel import Session, select
 
+        from services.api.database import get_sql_engine
+        from services.api.models import User
+    except ImportError:
+        logger.warning("Dependencias de autenticación no disponibles")
+        return None
+
+    try:
         secret = _get_jwt_secret()
         payload = jwt.decode(
             token,
@@ -81,49 +103,57 @@ async def _verify_token(token: str) -> dict[str, Any] | None:
             logger.warning("Token JWT válido pero sin sub (user_id)")
             return None
 
-        # Verificar que el usuario existe y está activo en la base de datos
         try:
-            from sqlmodel import Session, select
-            from services.api.database import get_sql_engine
-            from services.api.models import User
-
-            # Convertir a int porque User.id es int (no str) en el modelo
             user_id_int = int(raw_sub)
-
-            engine = get_sql_engine()
-            with Session(engine) as db_session:
-                statement = select(User).where(User.id == user_id_int)
-                user = db_session.exec(statement).first()
-
-                if user is None:
-                    logger.warning(
-                        "Token JWT válido pero usuario no existe"
-                    )
-                    return None
-
-                if hasattr(user, "is_active") and not user.is_active:
-                    logger.warning(
-                        "Token JWT válido pero usuario inactivo"
-                    )
-                    return None
         except (ValueError, TypeError):
-            # sub no es un entero convertible — token mal formado
             logger.warning("Token JWT con sub no numérico")
             return None
-        except Exception:
-            # Si la base de datos no está disponible, conexión rechazada
-            logger.warning("No se pudo verificar usuario en DB — conexión rechazada")
-            return None
+
+        # Verificar que el usuario existe y está activo en la base de datos
+        engine = get_sql_engine()
+        with Session(engine) as db_session:
+            statement = select(User).where(User.id == user_id_int)
+            user = db_session.exec(statement).first()
+
+            if user is None:
+                logger.warning("Token JWT válido pero usuario no existe")
+                return None
+
+            if hasattr(user, "is_active") and not user.is_active:
+                logger.warning("Token JWT válido pero usuario inactivo")
+                return None
 
         return payload
+
     except ValueError:
-        # JWT_SECRET_KEY no configurada
         logger.error("Error de configuración JWT: secreto no disponible")
         return None
     except Exception:
-        # Token inválido (firma, expiración, formato)
         logger.warning("Token JWT inválido o expirado")
         return None
+
+
+# ---------------------------------------------------------------------------
+# Enviar error al WebSocket (helper)
+# ---------------------------------------------------------------------------
+
+
+async def _send_error(websocket: WebSocket, message: str) -> None:
+    """Envía un mensaje de error estructurado al WebSocket."""
+    try:
+        await websocket.send_text(
+            json.dumps({
+                "event": "error",
+                "data": {"message": message},
+            })
+        )
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Endpoint WebSocket
+# ---------------------------------------------------------------------------
 
 
 @router.websocket("/ws/chat")
@@ -139,11 +169,11 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
       2. Crear/recuperar sesión de chat
       3. Enviar snapshot del historial
       4. Bucle de mensajes:
-         - user_message → arrancar generación
-         - interrupt_requested → interrumpir y redirigir
+         - user_message -> arrancar generación
+         - interrupt_requested -> interrumpir y redirigir
       5. Limpiar al desconectar
     """
-    # ── Extraer query params ──────────────────────────────────────────
+    # Extraer query params
     token = websocket.query_params.get("token", "")
     session_id = websocket.query_params.get("session_id", "")
 
@@ -151,7 +181,7 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # ── Validar JWT ───────────────────────────────────────────────────
+    # Validar JWT
     payload = await _verify_token(token)
     if payload is None:
         logger.warning("WebSocket rechazado: token JWT inválido")
@@ -165,7 +195,7 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         user_id,
     )
 
-    # ── Obtener gestor de sesiones ────────────────────────────────────
+    # Obtener gestor de sesiones
     manager = get_chat_manager()
     try:
         await manager.get_or_create_session(session_id, user_id)
@@ -178,23 +208,27 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # ── Aceptar conexión ─────────────────────────────────────────────
+    # Aceptar conexión
     await websocket.accept()
 
-    # ── Crear cola para este WebSocket ───────────────────────────────
+    # Crear cola para este WebSocket
     queue: asyncio.Queue[str] = asyncio.Queue()
     await manager.subscribe(session_id, queue)
 
-    # ── Enviar snapshot del historial ─────────────────────────────────
+    # Enviar snapshot del historial
     try:
         snapshot = await manager.get_snapshot(session_id)
         await websocket.send_text(
-            json.dumps({"event": snapshot.event, "data": snapshot.data})
+            json.dumps(
+                {"event": snapshot.event, "data": snapshot.data},
+                ensure_ascii=False,
+                default=str,
+            )
         )
     except Exception as exc:
         logger.warning("Error al enviar snapshot inicial: %s", exc)
 
-    # ── Tarea de fondo: drenar cola pub/sub hacia WebSocket ──────────
+    # Tarea de fondo: drenar cola pub/sub hacia WebSocket
     async def _drain_queue() -> None:
         """Lee eventos de la cola y los envía al WebSocket."""
         try:
@@ -211,39 +245,24 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
     drain_task = asyncio.create_task(_drain_queue())
 
     try:
-        # ── Bucle principal: recibir mensajes del cliente ──────────────
+        # Bucle principal: recibir mensajes del cliente
         while True:
             raw = await websocket.receive_text()
 
             # Validar longitud máxima del mensaje bruto
             if len(raw) > 100_000:
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": "Mensaje demasiado largo"},
-                    })
-                )
+                await _send_error(websocket, "Mensaje demasiado largo")
                 continue
 
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": "JSON inválido"},
-                    })
-                )
+                await _send_error(websocket, "JSON inválido")
                 continue
 
             # Validar que sea un objeto (dict)
             if not isinstance(msg, dict):
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": "El mensaje debe ser un objeto JSON"},
-                    })
-                )
+                await _send_error(websocket, "El mensaje debe ser un objeto JSON")
                 continue
 
             event = msg.get("event", "")
@@ -251,91 +270,72 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
 
             # Validar que data sea un objeto
             if not isinstance(data, dict):
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": "data debe ser un objeto"},
-                    })
-                )
+                await _send_error(websocket, "data debe ser un objeto")
                 continue
 
             if not event:
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": "Falta el campo event"},
-                    })
-                )
+                await _send_error(websocket, "Falta el campo event")
                 continue
 
             if event == "user_message":
-                text = data.get("text", "").strip()
+                text = data.get("text", "")
+
                 if not isinstance(text, str):
-                    await websocket.send_text(
-                        json.dumps({
-                            "event": "error",
-                            "data": {"message": "text debe ser un string"},
-                        })
-                    )
+                    await _send_error(websocket, "text debe ser un string")
                     continue
+
+                text = text.strip()
+
                 if len(text) > 50_000:
-                    await websocket.send_text(
-                        json.dumps({
-                            "event": "error",
-                            "data": {"message": "text demasiado largo"},
-                        })
-                    )
+                    await _send_error(websocket, "text demasiado largo")
                     continue
+
                 if text:
                     await manager.handle_user_message(session_id, text)
 
             elif event == "interrupt_requested":
-                new_input = data.get("new_input", "").strip()
-                if new_input is not None and not isinstance(new_input, str):
-                    await websocket.send_text(
-                        json.dumps({
-                            "event": "error",
-                            "data": {"message": "new_input debe ser un string"},
-                        })
-                    )
+                new_input = data.get("new_input", "")
+
+                if not isinstance(new_input, str):
+                    await _send_error(websocket, "new_input debe ser un string")
                     continue
+
+                new_input = new_input.strip()
+
                 if new_input:
                     await manager.handle_interrupt(session_id, new_input)
                 else:
-                    # Interrupción sin redirección — solo parar la
+                    # Interrupción sin redirección â€” solo parar la
                     # generación y preservar el parcial mostrado, sin
                     # crear un mensaje de usuario espurio en el historial.
                     await manager.stop_generation_only(session_id)
             else:
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": f"Evento desconocido: {event}"},
-                    })
+                await _send_error(
+                    websocket, f"Evento desconocido: {event}"
                 )
 
     except WebSocketDisconnect:
-        logger.info(
-            "WebSocket desconectado: session_id=%s", session_id
-        )
+        logger.info("WebSocket desconectado: session_id=%s", session_id)
     except Exception:
-        logger.exception(
-            "Error en WebSocket para sesión %s", session_id
-        )
+        logger.exception("Error en WebSocket para sesión %s", session_id)
     finally:
-        # ── Limpieza ──────────────────────────────────────────────────
+        # Limpieza
         drain_task.cancel()
         try:
             await drain_task
         except asyncio.CancelledError:
             pass
+
         await manager.unsubscribe(session_id, queue)
-        # La sesión se conserva en memoria aunque no haya más WebSockets
-        # suscritos. De esta forma el usuario puede reconectar con el mismo
-        # session_id y recuperar el historial completo via session_snapshot.
-        # close_session() solo debe llamarse explícitamente mediante un
-        # evento del cliente (cierre definitivo de la sesión), no al
-        # desconectar un WebSocket.
+
+        # Si no quedan WebSockets conectados a esta sesión, liberamos
+        # los recursos asyncio (cola, tarea, evento) para evitar memory
+        # leak de estructuras asyncio. El estado de la sesión (mensajes
+        # e historial) se conserva, permitiendo reconexión.
+        hub = manager._hubs.get(session_id)
+        if hub is None or hub.subscriber_count == 0:
+            await manager.close_session(session_id)
+
         logger.info(
             "WebSocket desconectado y limpiado: session_id=%s", session_id
         )
