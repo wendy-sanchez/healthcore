@@ -98,6 +98,37 @@ with Session(engine) as session:
 
 **3 capas** se orquestan en orden: `content_guard (input) → LLM (harness system prompt) → output_guard (response)`.
 
+### 11) Guardrail Middleware HTTP + Rate Limiting + MCP Approval (Fase 2 Seguridad, 2026-12)
+
+**Ubicación**: `services/api/guardrail_middleware.py`, `services/api/rate_limit_middleware.py`, `mcps/approval.py`
+
+**Propósito**: Extender la seguridad a endpoints HTTP (no solo agente) y a operaciones de escritura MCP, siguiendo principios de fail-closed y defensa en profundidad.
+
+**Patrones de seguridad**:
+
+1. **Fail-closed por defecto**: Toda función de seguridad retorna `False`/bloquea si algo falla (DB no disponible, endpoint no configurado, user ID inválido). Nunca asume "permitir por defecto".
+
+2. **Default-deny para rate limiting**: Endpoints no configurados explícitamente en `_RATE_LIMIT_CONFIG` son denegados. Previene omisiones de configuración.
+
+3. **Thread-safe con `threading.Lock()`**: Operaciones sobre TinyDB protegidas con locks. Los locks NO son reentrantes — los llamantes son responsables del lock; las funciones internas (`_save_to_db()`) no readquieren el lock.
+
+4. **Validación de configuración**: `_validate_config_value()` rechaza valores inválidos (cero, negativos) con warning de logging en el primer uso.
+
+5. **Normalización de input para pattern matching**: Filenames con underscore se normalizan a espacios (`"_" → " "`) antes de pasar a patrones de jailbreak/PHI/extraction, porque los patrones usan `\b` word boundaries con `\s+` separadores.
+
+6. **Single-use semantics para aprobaciones**: `record_approval_outcome()` rechaza explícitamente segundas operaciones sobre un mismo `approval_id` si ya no está `pending`.
+
+7. **Skip flag en tiempo de llamada**: Variable de entorno `MCP_SKIP_APPROVAL` evaluada en cada llamada a `require_write_approval()`, no en tiempo de importación, permitiendo tests sin recargar el módulo.
+
+8. **Lifecycle completo MCP approval**: `pending → approved → executed` (éxito), `pending → rejected` (denegado), `pending → expired` (TTL). Cada transición publica un evento SSE distinto.
+
+**Integración en endpoints**:
+- `routes/rfp.py` — `validate_upload_filename(file.filename)` para nombres de archivo en upload
+- `routes/rag.py`, `routes/knowledge.py`, `routes/chat_ws.py`, `routes/rfp.py` — `check_endpoint_rate_limit(user_id, endpoint_name)` antes de procesar
+- `mcps/tools.py` — `require_write_operation()` antes de `create_incident`/`update_incident_status`
+
+**Tests**: 76 tests en `tests/security/test_phase2_guards.py` (12 clases, 189 tests combinados con prompt injection).
+
 ### 12) WebSocket Chat Pattern — Pub/Sub + Asyncio + Streaming en Dos Fases (Parte 2 Tiempo Real)
 
 **Ubicación**: `services/agent/chat/{manager,models,pubsub,streaming_rag}.py`, `services/api/routes/chat_ws.py`, `services/agent/graph.py`, `uis/backoffice/lib/wsClient.ts`

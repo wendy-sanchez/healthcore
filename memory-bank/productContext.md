@@ -193,6 +193,24 @@ El producto en este repositorio tiene las siguientes superficies:
 - **Endurecimiento del servidor**: `PermitRootLogin no`, usuario `healthcore-ops` (uid=999), firewall iptables (solo SSH:2222 desde internet, DROP resto), SSH rate limiting (6 conexiones/60s), project root permisos 750, reglas firewall persistentes.
 - **Verificación**: 477 tests pass (0 fallos), 9 nuevos tests de seguridad incluidos. Evidencia reproducible para cada corrección.
 
+15. **Fase 2 Seguridad NIST — 5 Gaps + 3 Bugs (2026-12-07)**
+- **Qué entrega**: 5 controles de seguridad derivados de la auditoría NIST AI RMF + OWASP Top 10, corrigiendo brechas identificadas en validación de filenames, rate limiting y MCP approval lifecycle.
+- **Documentos actualizados**:
+  - `nist-security-practices.md` (~1126 líneas) — Informe NIST AI RMF actualizado con las 5 correcciones en §6.2.1, tabla de bugs corregidos, test counts actualizados (189), Apéndice A renovado.
+  - `secure-ai-applications.md` — Sin cambios (la auditoría OWASP cubre las correcciones previas).
+- **5 gaps corregidos**:
+  1. **RFP filename validation**: `validate_upload_filename()` con extension allowlist (7 tipos), path traversal detection, jailbreak/PHI/extraction detection con normalización underscores→espacios.
+  2. **Rate limiting thread-safe + default-deny**: `threading.Lock()` en TinyDB, default-deny para endpoints no configurados, validación de configuración, empty user ID denegado.
+  3. **MCP approval persistencia TinyDB**: Tabla `mcp_approvals` con upsert, caché en memoria, fallback graceful a solo-memoria.
+  4. **MCP approval notificaciones SSE**: 5 eventos (requested/granted/rejected/expired/executed) publicados al SSEManager compartido.
+  5. **MCP approval expiración automática**: `APPROVAL_EXPIRATION_SECONDS` (default 3600s), `_is_expired()`, `cancel_expired_approvals()`.
+- **3 bugs corregidos**:
+  - Deadlock en `_save_to_db()` (lock no reentrante)
+  - Fixture faltante en test de prompt injection
+  - Underscore no matcheaba patrones de jailbreak/PHI/extraction
+- **Tests**: 189 tests de seguridad (76 phase2_guards + 113 prompt injection). Todos pasan.
+- **Arquitectura**: 5 capas de seguridad — (1) firewall iptables, (2) JWT + CORS, (3) AuthGuard frontend, (4) guardrails + rate limiting, (5) MCP human approval.
+
 ## Usuarios clave
 - **Sistema de preguntas y respuestas** basado en Retrieval-Augmented Generation (RAG) que permite al equipo de HealthCore consultar en lenguaje natural las políticas documentadas de la clínica.
 - **Documentos fuente**: 4 archivos Markdown en `docs/company-knowledge-base/` (cobertura de seguros, política de citas, proceso de referencias internas, checklist de pacientes nuevos), todos en español.

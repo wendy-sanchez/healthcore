@@ -4,7 +4,17 @@ Works without importing services/api/models.py (which crashes on Python 3.14
 due to SQLModel incompatibility).
 
 Usage:
+    # With explicit passwords (recommended):
+    SEED_ADMIN_PASSWORD="<strong-password>" SEED_TEST_PASSWORD="<strong-password>" \
+        python services/telemetry/seed_auth_users.py
+
+    # With defaults (dev only, prints warning):
     python services/telemetry/seed_auth_users.py
+
+Security:
+    - Passwords MUST come from environment variables, not from code.
+    - Default passwords are only for local development and print a warning.
+    - In CI/production, set SEED_ADMIN_PASSWORD and SEED_TEST_PASSWORD.
 """
 
 import os
@@ -21,15 +31,29 @@ _USERS_TABLE = "users"
 _PROFILES_TABLE = "profiles"
 
 _ADMIN_EMAIL = "admin@healthcore.com"
-_ADMIN_PASS = "adminpass456"
-
 _TEST_EMAIL = "test@healthcore.com"
-_TEST_PASS = "securepassword123"
 
 
 def _get_db() -> TinyDB:
     os.makedirs(_TINYDB_PATH.parent, exist_ok=True)
     return TinyDB(str(_TINYDB_PATH), indent=2, ensure_ascii=False)
+
+
+def _get_password(env_var: str, label: str) -> str:
+    """Get password from environment variable or use a default with warning."""
+    pwd = os.getenv(env_var)
+    if pwd:
+        return pwd
+    # Dev-only defaults (print warning)
+    defaults = {
+        "SEED_ADMIN_PASSWORD": "adminpass456",
+        "SEED_TEST_PASSWORD": "securepassword123",
+    }
+    fallback = defaults.get(env_var)
+    if fallback:
+        print(f"⚠️  WARNING: {env_var} not set. Using default {label} password (dev only).")
+        return fallback
+    raise ValueError(f"{env_var} must be set in production/CI")
 
 
 def seed_user(email: str, password: str, role: str, name: str, phone: str) -> bool:
@@ -40,7 +64,7 @@ def seed_user(email: str, password: str, role: str, name: str, phone: str) -> bo
     # Check if user already exists
     existing = users.get(Query().email == email)
     if existing:
-        print(f"✓ Usuario {email} ya existe (id={existing.doc_id}).")
+        print(f"✓ User {email} already exists (id={existing.doc_id}).")
         return True
 
     # Create user
@@ -62,19 +86,22 @@ def seed_user(email: str, password: str, role: str, name: str, phone: str) -> bo
         "address": None,
     })
 
-    print(f"✓ Usuario creado: {email} / {password}  (id={user_doc_id}, role={role})")
+    print(f"✓ Created: {email} (id={user_doc_id}, role={role})")
     return True
 
 
 def main():
-    print("=== Seed de usuarios para backoffice ===\n")
-    print(f"Base de datos: {_TINYDB_PATH}\n")
-    seed_user(_ADMIN_EMAIL, _ADMIN_PASS, "admin", "Admin HealthCore", "+1-555-0000")
-    seed_user(_TEST_EMAIL, _TEST_PASS, "user", "Test User", "+1-555-0100")
-    print("\n¡Listo! Los usuarios están disponibles en TinyDB.")
-    print("\nCredenciales:")
-    print(f"  Admin: {_ADMIN_EMAIL} / {_ADMIN_PASS}")
-    print(f"  Test:  {_TEST_EMAIL} / {_TEST_PASS}")
+    load_dotenv()
+
+    print("=== Seed users for backoffice ===\n")
+    print(f"Database: {_TINYDB_PATH}\n")
+
+    admin_pass = _get_password("SEED_ADMIN_PASSWORD", "admin")
+    test_pass = _get_password("SEED_TEST_PASSWORD", "test")
+
+    seed_user(_ADMIN_EMAIL, admin_pass, "admin", "Admin HealthCore", "+1-555-0000")
+    seed_user(_TEST_EMAIL, test_pass, "user", "Test User", "+1-555-0100")
+    print("\nDone. Users are available in TinyDB.")
 
 
 if __name__ == "__main__":

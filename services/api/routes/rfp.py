@@ -31,7 +31,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from services.api.database import get_db
+from services.api.guardrail_middleware import apply_input_guardrails, validate_upload_filename
 from services.api.models_rfp import DepartmentSectionDB, RfpMetadataDB, TicketDB
+from services.api.rate_limit_middleware import check_endpoint_rate_limit
 from services.api.security import get_current_user
 from services.api.sse.manager import get_sse_manager
 from sqlmodel import Session, select
@@ -102,14 +104,38 @@ class ReprocessResponse(BaseModel):
 @router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_rfp(
     file: UploadFile = File(...),
+    request: Request = None,
     db: Session = Depends(get_db),
-    _user = Depends(get_current_user),
+    user = Depends(get_current_user),
 ) -> UploadResponse:
     """Sube un PDF de RFP, crea un ticket y encola el pipeline async.
 
     El pipeline corre en background vía Celery. La UI debe hacer poll
     del GET /rfp/tickets/{ticket_id} para conocer el estado final.
     """
+    # ── Rate limiting por usuario ──
+    user_id = str(user.id) if hasattr(user, 'id') else str(user)
+    if not check_endpoint_rate_limit(user_id, "rfp_upload"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"error": "rate_limit_exceeded", "message": "Demasiadas subidas. Intenta de nuevo más tarde."},
+        )
+
+    # ── Validar nombre de archivo (extensiones permitidas, path traversal,
+    #    jailbreak, PHI) SIN usar domain scoping ──
+    if file.filename:
+        filename_guard = validate_upload_filename(file.filename)
+        if filename_guard is not None:
+            if filename_guard.blocked:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "error": "invalid_filename",
+                        "classification": filename_guard.classification.value,
+                        "message": filename_guard.response or "Nombre de archivo no válido.",
+                    },
+                )
+
     # Validar que es un PDF
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -520,6 +546,15 @@ async def approve_ticket_department(
         raise HTTPException(
             status_code=400,
             detail=f"approval_status debe ser uno de: {', '.join(sorted(valid_statuses))}",
+        )
+
+    # 4. Verificar identidad del approver contra JWT
+    #    No confiar en body.approver_email — debe coincidir con el email
+    #    del usuario autenticado.
+    if body.approver_email.lower() != _user.email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="approver_email no coincide con la identidad autenticada.",
         )
 
     # ── Delegar en el pipeline Part3 ──────────────────────────────

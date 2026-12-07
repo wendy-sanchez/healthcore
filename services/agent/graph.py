@@ -142,14 +142,21 @@ class AgentState(TypedDict):
     memory_proposal_result: Optional[dict[str, Any]]
     llm_memory_proposal: Optional[dict[str, Any]]
     run_id: str
+    user_id: str  # Aislamiento entre usuarios (requisito A)
     # Parte 4 — Guardrails (Hito 8 · Parte 2)
     guardrail_result: Optional[dict[str, Any]]
     guardrail_blocked: bool
     guardrail_response: str
 
 
-def build_initial_state(question: str, run_id: str = "") -> AgentState:
-    """Construye el estado inicial para una nueva corrida del grafo."""
+def build_initial_state(question: str, run_id: str = "", user_id: str = "") -> AgentState:
+    """Construye el estado inicial para una nueva corrida del grafo.
+
+    Args:
+        question: Pregunta del usuario.
+        run_id: Identificador único de la corrida.
+        user_id: Identificador del usuario (para aislamiento de memoria).
+    """
     return AgentState(
         question=question.strip(),
         retrieved_chunks=[],
@@ -170,6 +177,7 @@ def build_initial_state(question: str, run_id: str = "") -> AgentState:
         memory_proposal_result=None,
         llm_memory_proposal=None,
         run_id=run_id,
+        user_id=user_id,
         # Guardrails (Hito 8 · Parte 2)
         guardrail_result=None,
         guardrail_blocked=False,
@@ -1009,13 +1017,24 @@ def _build_context_from_chunks(chunks: list[dict[str, Any]]) -> str:
 
 
 def _build_memory_context_text(memory_facts: list[dict[str, Any]]) -> str:
-    """Construye un string de contexto de memoria a partir de los facts."""
+    """Construye un string de contexto de memoria a partir de los facts.
+
+    Los hechos se envuelven con marcadores de aislamiento para evitar
+    prompt injection (requisito E). El LLM recibe contexto delimitado
+    explícitamente entre ``---INICIO DE MEMORIA DEL AGENTE---`` y
+    ``---FIN DE MEMORIA DEL AGENTE---``.
+    """
     if not memory_facts:
         return ""
     lines = ["Hechos recordados:"]
     for f in memory_facts:
         lines.append(f"- {f.get('content', '')}")
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return (
+        f"---INICIO DE MEMORIA DEL AGENTE---\n"
+        f"{body}\n"
+        f"---FIN DE MEMORIA DEL AGENTE---\n\n"
+    )
 
 
 # ──────────────────────────────────────────────────────────────────────

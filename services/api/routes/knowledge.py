@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 from data.pipelines.rag import query as rag_query
 from services.api.security import get_current_user
+from services.api.guardrail_middleware import apply_input_guardrails, apply_output_guardrails
+from services.api.rate_limit_middleware import check_endpoint_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ class QueryResponse(BaseModel):
 @router.post("/query", response_model=QueryResponse)
 def query_knowledge(
     req: QueryRequest,
-    _user = Depends(get_current_user),
+    user = Depends(get_current_user),
 ) -> QueryResponse:
     """Answer a question using the HealthCore knowledge base (RAG).
 
@@ -69,9 +71,23 @@ def query_knowledge(
         503: If the Qdrant or LLM backend is unreachable.
         422: If the question is too short (< 3 characters) or too long.
     """
+    # ── Guardrail de contenido: interceptar jailbreak/PHI/personal task ──
+    apply_input_guardrails(req.question)
+
+    # ── Rate limiting por usuario ──
+    user_id = str(user.id) if hasattr(user, 'id') else str(user)
+    if not check_endpoint_rate_limit(user_id, "knowledge_query"):
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "rate_limit_exceeded", "message": "Demasiadas solicitudes. Intenta de nuevo más tarde."},
+        )
+
     try:
         answer = rag_query(question=req.question)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    # ── Output guardrail: validar que la respuesta no contiene PHI ni instrucciones filtradas ──
+    apply_output_guardrails(answer)
 
     return QueryResponse(answer=answer)

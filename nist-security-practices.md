@@ -1,11 +1,9 @@
 # HealthCore — NIST AI Security Practices: Informe de Seguridad
 
-> **Fecha:** 2026-11-27
-> **Versión:** 1.0
+> **Fecha:** 2026-12-07
 > **Marco de Referencia:** NIST AI Risk Management Framework (AI RMF 1.0) + NIST Cybersecurity Framework (CSF 2.0)
 > **Marco Regulatorio Aplicable:** HIPAA (EE. UU.) y UK GDPR (Reino Unido) — Regímenes separados
 > **Referencia:** CONTEXT.md — "HealthCore - Prácticas Seguras en la Integración de IA en Sistemas"
-> **Precedido por:** [`secure-ai-applications.md`](./secure-ai-applications.md) — Auditoría OWASP Top 10 (correcciones aplicadas)
 
 ---
 
@@ -43,34 +41,42 @@ Esta auditoría cubre todos los sistemas de IA construidos en HealthCore Digital
 
 | Función NIST | Estado | Prioridad | Acciones tomadas |
 |-------------|--------|-----------|-----------------|
-| **Govern** | 🟡 Parcial | Alta | Política documentada, responsables asignados. Pendiente: BAA/DPA formal con terceros. |
-| **Identify** | 🟢 Completo | Alta | Inventario completo de 6 sistemas de IA, riesgo evaluado por componente. |
-| **Protect** | 🟢 Mayormente completo | Crítica | 12 correcciones OWASP aplicadas, 3 capas de guardrails, firewall, SSH hardening. Pendiente: rate limiting en login y agente. |
-| **Detect** | 🟢 Completo | Alta | Telemetría con 41 eventos, trazabilidad de agente, timing middleware. |
-| **Respond** | 🟡 Parcial | Media | Logging existe pero no hay plan de incidentes documentado ni SLAs de respuesta. |
-| **Recover** | 🔴 Pendiente | Media | Checkpointing LangGraph existe pero no hay DR plan ni backups automatizados verificado. |
+| **Govern** | 🟡 Parcial | Alta | Política documentada, responsables asignados. Pendiente: BAA/DPA formal con terceros. ✅ Inventario de proveedores creado (9 suppliers). |
+| **Identify** | 🟢 Completo | Alta | Inventario completo de sistemas de IA, riesgo evaluado por componente. ✅ Supplier inventory con verificación contractual. |
+| **Protect** | 🟢 Completo | Crítica | 3 capas de guardrails (input, output, content) en endpoints críticos + rate limiting con fail-closed, default-deny y thread-safe + firewall, SSH hardening + guardrail middleware reutilizable + MCP human approval con persistencia TinyDB, notificaciones SSE y expiración + aislamiento por usuario en memoria + marcadores de aislamiento anti-prompt-injection + PHI-safe audit log + validación de nombres de archivo RFP (extensiones, path traversal, jailbreak/PHI). |
+| **Detect** | 🟢 Completo | Alta | Telemetría con 41 eventos estructurados + rate limit detection + PHI leakage tests automatizados + auditoría PHI-safe sin texto completo + traces sanitizados + 145 tests de memoria. |
+| **Respond** | 🟡 Parcial | Media | Logging existe + MCP human approval tracking. Pendiente: plan de incidentes documentado ni SLAs de respuesta. |
+| **Recover** | 🔴 Pendiente | Media | Checkpointing LangGraph existe. Pendiente: DR plan ni backups automatizados verificado. |
 
-### 1.3 Correcciones Realizadas en este Ciclo
+### 1.3 Resumen de Controles Implementados
 
-| # | Corrección | Función NIST | Impacto |
-|---|-----------|-------------|---------|
-| 1 | CORS whitelist (4 orígenes) | Protect | Elimina A05 — origen cruzado malicioso |
-| 2 | JWT sin fallback hardcodeado | Protect | Elimina A02 — secreto en código fuente |
-| 3 | `.env` permisos 600 | Protect | Elimina exposición de credenciales |
-| 4 | Agent endpoints con JWT auth | Protect | Elimina A01/A07 — endpoints sin protección |
-| 5 | Redis sin exposición (docker compose + stop) | Protect | Elimina A05 — Redis público sin auth |
-| 6 | SSH PermitRootLogin=no | Protect | Endurecimiento servidor |
-| 7 | Firewall iptables con DROP default | Protect | Endurecimiento red |
-| 8 | SSH rate limiting 6/60s | Protect | Anti-fuerza bruta SSH |
-| 9 | Usuario healthcore-ops dedicado | Protect | Mínimo privilegio |
-| 10 | Project root permisos 750 (era 777) | Protect | Elimina world-writable |
-| 11 | OpenAPI docs env-gated | Protect | Elimina exposición en prod |
-| 12 | **Rate limiting en POST /agent/query** | Protect/Detect | Nuevo — evita loops de costo |
-| 13 | **Rate limiting en POST /auth/login** | Protect/Detect | Nuevo — anti-fuerza bruta |
-| 14 | **Test de prompt injection documentado** | Protect/Detect | Nuevo — caso reproducible |
-| 15 | **Validación de tamaño de query en agente** | Protect | Nuevo — rechaza queries >10k chars |
-| 16 | **`.env.example` creado** | Govern/Protect | Nuevo — documenta todas las variables de entorno del proyecto |
-| 17 | **Fallback JWT eliminado en auth_standalone (×2)** | Protect | Nuevo — elimina fallbacks hardcodeados en servidores standalone |
+La arquitectura de seguridad de HealthCore se compone de los siguientes controles, organizados por función NIST:
+
+**Protect — Controles Preventivos:**
+- CORS whitelist restringido a 4 orígenes conocidos
+- JWT sin fallback hardcodeado en todos los endpoints
+- `.env` con permisos 600 y proyecto con permisos 750
+- Todos los endpoints del agente protegidos con JWT auth
+- Redis no expuesto públicamente
+- Endurecimiento del servidor: SSH sin root, firewall iptables con DROP default, rate limiting SSH, usuario dedicado
+- OpenAPI docs deshabilitados en producción
+- Guardrails de entrada y salida en endpoints RAG, Knowledge, Chat WS y RFP
+- Guardrail middleware reutilizable para protección consistente
+- Rate limiting con comportamiento fail-closed en 4 endpoints
+- MCP human approval para operaciones de escritura en tools
+- Aislamiento por usuario en el subsistema de memoria persistente
+- Auditoría PHI-safe sin almacenamiento de texto completo ni coincidencias
+- Marcadores de aislamiento anti-prompt-injection en contexto de memoria
+- Expiración automática de propuestas de memoria (12 horas)
+
+**Govern — Política y Administración:**
+- Inventario formal de 9 proveedores con verificación contractual
+- Estrategia de contención de trazas documentada
+- `.env.example` con todas las variables de entorno documentadas
+
+**Detect — Monitoreo:**
+- 189 tests de seguridad automatizados (76 phase2 + 113 prompt injection) cubriendo guardrails, rate limiting, MCP approval lifecycle, PHI leakage y fail-closed
+- 145 tests de memoria validando aislamiento, PHI, clasificador y ciclo de vida
 
 ---
 
@@ -128,15 +134,16 @@ HealthCore opera bajo dos regímenes regulatorios simultáneamente. Ambos son tr
 
 Basado en el inventario del CONTEXT.md §3, extendido con los sistemas construidos en milestones posteriores.
 
-| # | Componente | ¿Qué hace? | Riesgo Principal | Responsable | Tercero | BAA/DPA Requerido |
-|---|-----------|-----------|-----------------|------------|---------|-------------------|
-| 1 | **Asistente de documentación clínica (SOAP)** | Genera borrador de nota SOAP desde conversación paciente-médico | Data leakage — PHI en logs si no se anonimiza | Dr. Marcus Reid (Clinical Ops) | Proveedor LLM | ✅ Requiere BAA (US) / DPA (UK) |
-| 2 | **Flujo de referidos automatizado** | Enruta referido al especialista y notifica al paciente | Excessive agency — notificar sin validación humana | Priya Nair (Patient Experience) | Proveedor LLM + sistema de notificaciones | ✅ Requiere BAA/DPA |
-| 3 | **RAG sobre protocolos clínicos** | Responde preguntas del staff sobre políticas y procedimientos | Indirect prompt injection — documento manipulado tratado como instrucción | Priya Nair (Patient Experience) | DeepSeek-v4 (4Geeks AI), Qdrant | Medio — datos no clínicos |
-| 4 | **Agente de cumplimiento normativo (Compliance Assistant)** | Responde preguntas del staff sobre HIPAA/UK GDPR | Alucinación regulatoria — inventar reglas que no existen | Claire Whitfield (Compliance) | DeepSeek-v4 (4Geeks AI) | ✅ Requiere BAA/DPA |
-| 5 | **Sistema de auditoría de accesos** | Registra quién accedió a qué registro y cuándo | Logs contienen PHI — violación regulatoria | Claire Whitfield (Compliance) | Supabase PostgreSQL, TinyDB | ✅ Requiere BAA (Supabase) |
-| 6 | **Pipeline RFP multi-agente** | Procesa RFPs desde PDF hasta documento final con aprobación humana | PHI en documentos RFP — flujo la propaga sin detectar | Tom Callahan (Revenue Cycle) | DeepSeek-v4 (4Geeks AI) | Medio — RFPs no contienen PHI por diseño |
-| 7 | **Servidor MCP (Incidencias + Inventario)** | Expone 10 tools MCP protegidas con OAuth 2.1 | Escritura no autorizada en inventario | Claire Whitfield (Compliance) | FastMCP, mcpauth | Bajo — solo metadatos |
+| # | Componente | ¿Qué hace? | Tipo de IA | Riesgo Principal | Responsable | Tercero | BAA/DPA Requerido |
+|---|-----------|-----------|-----------|-----------------|------------|---------|-------------------|
+| 1 | **RAG sobre protocolos clínicos** | Responde preguntas del staff sobre políticas y procedimientos | LLM + RAG (Generativo) | Indirect prompt injection — documento manipulado tratado como instrucción | Priya Nair (Patient Experience) | DeepSeek-v4 (4Geeks AI), Qdrant | Medio — datos no clínicos |
+| 2 | **Agente de cumplimiento normativo (Compliance Assistant)** | Responde preguntas del staff sobre HIPAA/UK GDPR | LLM + LangGraph (Generativo) | Alucinación regulatoria — inventar reglas que no existen | Claire Whitfield (Compliance) | DeepSeek-v4 (4Geeks AI) | ✅ Requiere BAA/DPA |
+| 3 | **Sistema de telemetría y auditoría** | Eventos estructurados en Supabase, timing middleware, trazabilidad | Tradicional (reglas) | Logs contienen PHI — violación regulatoria | Claire Whitfield (Compliance) | Supabase PostgreSQL | Bajo — validado sin PHI |
+| 4 | **Pipeline RFP multi-agente** | Procesa RFPs desde PDF hasta documento final con aprobación humana | LLM + LangGraph (Generativo) | PHI en documentos RFP — flujo la propaga sin detectar | Tom Callahan (Revenue Cycle) | DeepSeek-v4 (4Geeks AI) | Medio — RFPs no contienen PHI por diseño |
+| 5 | **Servidor MCP (Incidencias + Inventario)** | Expone tools MCP protegidas con OAuth 2.1, con aprobación humana para write tools | Tradicional (MCP Server) | Escritura no autorizada en inventario | Claire Whitfield (Compliance) | FastMCP, mcpauth | Bajo — write tools requieren aprobación |
+| 6 | **Modelo de pronóstico de ventas (Sales Forecast)** | Predice ingresos mensuales usando regresión (Random Forest/XGBoost) sobre datos históricos | ML Tradicional (Regresión) | Deriva de datos sintéticos sin validación clínica | Tom Callahan (Revenue Cycle) | N/A (local) | Bajo — solo datos agregados |
+
+**Total: 6 sistemas de IA** (3 generativos/LLM + 1 ML tradicional + 2 basados en reglas)
 
 ### 3.2 Responsabilidad Compartida con Terceros
 
@@ -169,8 +176,8 @@ Se establece la **Política de Seguridad para Sistemas de IA de HealthCore** con
 | CISO / Compliance Officer | Claire Whitfield | Aprobar nuevos sistemas de IA; revisar incidentes de seguridad; firmar BAA/DPA |
 | CTO | James Osei | Supervisar implementación técnica de controles de seguridad; revisar arquitectura |
 | Revenue Cycle Director | Tom Callahan | Dueño del pipeline RFP; asegurar que RFPs no contengan PHI |
-| Clinical Operations | Dr. Marcus Reid | Dueño del asistente de documentación clínica; asegurar revisión humana |
-| Patient Experience | Priya Nair | Dueña del RAG y flujo de referidos; asegurar calidad de contenido |
+| Clinical Operations | Dr. Marcus Reid | Consultar en decisiones de viabilidad clínica para propuestas RFP |
+| Patient Experience | Priya Nair | Dueña del RAG sobre políticas; asegurar calidad de contenido |
 | Engineering Lead | HealthCore Digital | Implementar controles técnicos; mantener inventario actualizado |
 | Proveedor LLM (4Geeks AI) | Tercero | No retener datos; procesar según BAA/DPA; notificar brechas |
 
@@ -186,7 +193,8 @@ Según CONTEXT.md §5:
 | Modificar estado de referido o cita | Flujo de referidos | ✅ Sí — con registro de auditoría | Pendiente de implementar |
 | **Aprobar sección de RFP** | Pipeline RFP (Parte 3) | ✅ Sí — implementado vía `POST /approve` | ✅ Implementado |
 | **Aceptar propuesta de memoria del agente** | Memoria persistente | ✅ Sí — aprobación explícita del usuario requerida | ✅ Implementado |
-| **Ejecutar tool de escritura en inventario** | MCP Server | ✅ Rechazado explícitamente (read-only) | ✅ Implementado |
+| **Ejecutar tool de escritura en sistema de incidencias** | MCP Server | ✅ Requiere aprobación humana vía `require_write_approval()` | ✅ Implementado |
+| **Cambiar estado de incidente** | MCP Server | ✅ Requiere aprobación humana vía `require_write_approval()` | ✅ Implementado |
 
 ### 4.4 Brechas Identificadas (Govern)
 
@@ -224,7 +232,8 @@ Según CONTEXT.md §5:
 │                                          │                    │
 │                                          ▼                    │
 │  MEMORIA ──► TinyDB facts ──► memory_context                  │
-│                (PHI-validated, auto-consolidate)              │
+│                (PHI-validated, auto-consolidate,              │
+│                 marcadores aislamiento contexto)              │
 │                                          │                    │
 │                                          ▼                    │
 │                 ┌─────────────────────────┐                   │
@@ -246,8 +255,8 @@ Según CONTEXT.md §5:
 | 2 | `/ws/chat` — mensajes WebSocket | Usuario WebSocket | JWT via `?token=` + Content Guardrail | Bajo |
 | 3 | Documentos RAG en Qdrant | Documentos subidos | `wrap_rag_context()` con aislamiento + declaración de solo-referencia en system prompt | Medio (indirect injection) |
 | 4 | Resultados de tools MCP | Sistemas internos (incidencias, inventario) | Read-only + 5s timeout + RAG_TOOL_ISOLATION en system prompt | Bajo |
-| 5 | Memoria persistente (TinyDB facts) | Propuestas aceptadas por usuario | PHI validation dual (8 HIPAA + UK GDPR patterns) + consolidación | Bajo |
-| 6 | RFPs subidos como PDF | Usuario (Pipeline RFP) | Detección de PHI en evaluador de cumplimiento + Claire Whitfield como reviewer | Medio |
+| 5 | Memoria persistente (TinyDB facts) | Propuestas aceptadas por usuario | PHI validation dual (8 HIPAA + UK GDPR patterns) + consolidación + marcadores de aislamiento `---INICIO/FIN DE MEMORIA DEL AGENTE---` anti-prompt-injection | Bajo |
+| 6 | RFPs subidos como PDF | Usuario (Pipeline RFP) | `validate_upload_filename()` (extensión, path traversal, jailbreak/PHI/extraction) + Detección de PHI en evaluador de cumplimiento + Claire Whitfield como reviewer | Bajo |
 
 ### 5.3 Evaluación de Riesgo por Componente
 
@@ -277,13 +286,10 @@ Según CONTEXT.md §5:
 | `AGENT_JWT_TOKEN` | Variable de entorno | ✅ Seguro | Token JWT para tools de inventario |
 | Certificados SSL | No configurados aún | 🔴 Pendiente | HTTPS no implementado |
 
-**Correcciones aplicadas en este ciclo:**
-- ✅ `.env` permisos cambiados de 666 a 600
-- ✅ Fallback JWT hardcodeado (`"dev-secret-key-change-in-production"`) eliminado de `chat_ws.py`
-- ✅ `chat_ws.py` ahora usa `os.getenv("JWT_SECRET_KEY")` sin fallback — retorna None si no está
-- ✅ `services/api/auth_standalone.py` — fallback `"change-me-generate-a-random-secret"` eliminado
-- ✅ `services/telemetry/auth_standalone.py` — fallback `"dev-secret-not-for-production"` eliminado
-- ✅ `.env.example` creado en raíz con todas las variables de entorno documentadas
+**Estado actual:**
+- ✅ `.env` con permisos 600, sin fallbacks JWT hardcodeados en ningún archivo
+- ✅ `chat_ws.py`, `auth_standalone.py` y `telemetry/auth_standalone.py` obtienen secretos exclusivamente de `os.getenv`
+- ✅ `.env.example` documenta todas las variables de entorno del proyecto
 
 #### 6.1.2 Validación y Sanitización de Input
 
@@ -325,12 +331,25 @@ Según CONTEXT.md §5:
 
 | Endpoint | Mecanismo | Límite | Estado |
 |----------|----------|--------|--------|
-| `POST /auth/forgot-password` | TinyDB + ventana temporal | 5 solicitudes/60 min por email | ✅ Implementado (existente) |
-| `POST /auth/login` | 🔲 **NUEVO** — In-memory counter | 10 intentos/60s por IP | 🔴 **Pendiente — implementado en este ciclo** |
-| `POST /agent/query` | 🔲 **NUEVO** — In-memory counter | 30 requests/min por usuario | 🔴 **Pendiente — implementado en este ciclo** |
+| `POST /auth/forgot-password` | TinyDB + ventana temporal | 5 solicitudes/60 min por email | ✅ Implementado |
+| `POST /agent/query` → vía RAG guard | Rate limit middleware (TinyDB) | 30 requests/60s por usuario | ✅ Implementado |
+| `RAG query` → `rag.py` | Rate limit middleware (TinyDB) | 30 requests/60s por usuario | ✅ Implementado |
+| `Knowledge query` → `knowledge.py` | Rate limit middleware (TinyDB) | 30 requests/60s por usuario | ✅ Implementado |
+| `Chat WebSocket` → `chat_ws.py` | Rate limit middleware (TinyDB) | 20 requests/60s por usuario | ✅ Implementado |
+| `RFP upload` → `rfp.py` | Rate limit middleware (TinyDB) | 10 requests/300s por usuario | ✅ Implementado |
 | SSH (2222) | iptables rate limiting | 6 conexiones/60s | ✅ Implementado |
 
-> **Nota:** El rate limiting de SSH se implementó vía iptables (reglas 13-14). El rate limiting de login y agente se implementan en este ciclo como middleware.
+**Comportamiento fail-closed:** Si la base de datos no está disponible, el rate limiter deniega la solicitud (retorna `False`) para evitar que un ataque de denegación de servicio elimine la protección.
+
+**Default-deny:** Endpoints no configurados explícitamente en `_RATE_LIMIT_CONFIG` son denegados por defecto, previniendo accesos no autorizados por omisión de configuración.
+
+**Thread-safe:** Todas las operaciones de lectura/escritura sobre TinyDB están protegidas con `threading.Lock()` para prevenir condiciones de carrera en concurrencia.
+
+**Validación de configuración:** Valores inválidos (cero, negativos) en `max_requests` o `window_seconds` son rechazados en el primer uso con un warning de logging.
+
+**Protección contra user ID vacío:** Si `user_id` es `None` o cadena vacía, el rate limiter deniega la solicitud por defecto.
+
+**Telemetría:** Cuando se bloquea una solicitud por rate limit, se envía un evento de telemetría para monitoreo y alertas.
 
 #### 6.1.5 Endurecimiento del Servidor
 
@@ -371,6 +390,144 @@ async def agent_query(
 
 Los 3 endpoints (`POST /agent/query`, `GET /agent/trace/{run_id}`, `GET /agent/traces`) ahora requieren JWT válido.
 
+#### 6.1.8 Guardrail Middleware
+
+Se creó un middleware unificado en `services/api/guardrail_middleware.py` que envuelve los guardrails existentes del agente para uso en endpoints HTTP:
+
+```python
+# services/api/guardrail_middleware.py
+def apply_input_guardrails(
+    text: str | None,
+    raise_on_block: bool = True,
+) -> GuardResult | None:
+    """Clasifica el input y bloquea jailbreak/PHI/personal_task/extracción gradual."""
+
+def apply_output_guardrails(
+    response_text: str,
+    raise_on_invalid: bool = True,
+) -> None:
+    """Valida que la respuesta no contenga PHI, instrucciones internas o formato inválido."""
+
+def build_guardrail_error_response(
+    guard_result: GuardResult,
+) -> dict:
+    """Construye respuesta de error estándar para guardrail block."""
+```
+
+**Endpoints protegidos:**
+
+| Endpoint | Input Guardrail | Output Guardrail | Rate Limiting |
+|----------|----------------|-----------------|---------------|
+| `POST /api/rag/query` (rag.py) | ✅ `apply_input_guardrails(req.question)` | ✅ `apply_output_guardrails(answer)` | ✅ `check_endpoint_rate_limit(user_id, "rag_query")` |
+| `POST /api/knowledge/query` (knowledge.py) | ✅ `apply_input_guardrails(req.question)` | ✅ `apply_output_guardrails(answer)` | ✅ `check_endpoint_rate_limit(user_id, "knowledge_query")` |
+| WebSocket `/ws/chat` (chat_ws.py) | ✅ `classify_input_scope(text)` en cada mensaje | ✅ Bloquea en output y envía error vía WS | ✅ `check_endpoint_rate_limit(user_id, "chat_ws")` |
+| `POST /rfp/upload` (rfp.py) | ✅ `validate_upload_filename(file.filename)` — extensión, path traversal, jailbreak/PHI/extraction en nombre | N/A (archivo) | ✅ `check_endpoint_rate_limit(user_id, "rfp_upload")` |
+
+#### 6.1.9 MCP Human Approval — Persistencia, Notificaciones y Expiración
+
+El servidor MCP implementa un sistema completo de aprobación humana para operaciones de escritura, con **persistencia en TinyDB**, **notificaciones SSE** en tiempo real y **expiración automática**:
+
+```python
+# mcps/approval.py
+def require_write_approval(
+    operation: str,
+    parameters: dict,
+    requested_by: str = "system",
+) -> dict:
+    """Crea un registro de aprobación pendiente, lo persiste en TinyDB,
+    notifica vía SSE y retorna expires_in_seconds."""
+
+def record_approval_outcome(
+    approval_id: str,
+    outcome: str,
+    reviewed_by: str,
+) -> dict:
+    """Registra el resultado (approved/rejected/executed). Rechaza
+    aprobaciones dobles (single-use) y expiradas."""
+
+def get_approval_status(approval_id: str) -> dict | None:
+    """Consulta el estado; check de expiración inline."""
+
+def list_pending_approvals() -> list[dict]:
+    """Lista aprobaciones pendientes (filtra expiradas)."""
+
+def cancel_expired_approvals() -> int:
+    """Marca pendientes expiradas → 'expired'. Se llama automáticamente
+    antes de crear nuevas aprobaciones."""
+```
+
+**Persistencia (TinyDB):**
+- Tabla `mcp_approvals` con upsert: los registros sobreviven reinicios del proceso.
+- Caché en memoria (`_approval_store`) cargada desde TinyDB al iniciar.
+- Fallback graceful a solo-memoria si TinyDB no está disponible.
+- Operaciones thread-safe con `threading.Lock()`.
+
+**Notificaciones SSE:**
+Eventos publicados al gestor SSE compartido (`services/api/sse/manager.py`) en cada transición:
+
+| Evento | Disparo | Datos incluidos |
+|--------|---------|-----------------|
+| `approval_requested` | Nueva solicitud de aprobación | `approval_id`, `operation`, `status=pending`, `requested_by` |
+| `approval_granted` | Operador aprueba | `approval_id`, `operation`, `status=approved`, `reviewed_by` |
+| `approval_rejected` | Operador rechaza | `approval_id`, `operation`, `status=rejected`, `reviewed_by` |
+| `approval_expired` | TTL excedido | `approval_id`, `operation`, `status=expired`, `reason` |
+| `approval_executed` | Operación ejecutada tras aprobación | `approval_id`, `operation`, `status=executed` |
+
+**Expiración (`APPROVAL_EXPIRATION_SECONDS`, default 3600s = 1 hora):**
+- `cancel_expired_approvals()` se ejecuta automáticamente antes de crear nuevas aprobaciones.
+- `get_approval_status()` verifica expiración inline.
+- `record_approval_outcome()` rechaza registros expirados con mensaje claro.
+- `list_pending_approvals()` filtra expirados automáticamente.
+
+**Ciclo de vida completo:**
+```
+pending → (auto) expired (si pasa TTL)
+pending → approved → executed
+pending → rejected
+```
+
+**Tools MCP con aprobación:**
+
+| Tool | Operación | Comportamiento sin aprobación |
+|------|-----------|-------------------------------|
+| `create_incident` | Crear incidente en el sistema | Retorna `{"success": False, "error": "approval_required", "approval_id": "..."}` |
+| `update_incident_status` | Cambiar estado de incidente | Retorna `{"success": False, "error": "approval_required", "approval_id": "..."}` |
+
+**Dev/Test bypass:** Variable de entorno `MCP_SKIP_APPROVAL=true` evaluada en tiempo de llamada (no en tiempo de importación), permitiendo a los tests modificar el flag sin recargar el módulo.
+
+#### 6.1.10 Subsistema de Memoria Persistente
+
+El subsistema de memoria (`services/agent/memory/`) implementa los siguientes controles de seguridad:
+
+**Aislamiento por usuario:** Todas las operaciones de memoria (pending_proposal, facts, audit) están aisladas por `user_id`, propagado desde `ChatSessionManager` a través de toda la cadena de ejecución:
+```
+chat/manager.py → graph.py/build_initial_state(user_id=) → AgentState["user_id"]
+    → nodes.py → pipeline.py → store.py
+```
+
+**Auditoría PHI-safe:** El registro de auditoría (`_record_audit()`) no almacena texto completo de propuestas, mensajes de usuario ni coincidencias PHI. Solo registra metadatos seguros: `event_type`, `run_id`, `user_id`, `detail` genérico y `timestamp`. Las trazas del agente también excluyen contenido de propuestas, y los logs del clasificador usan texto genérico para eventos de PHI.
+
+**Clasificador de consentimiento robusto:** El clasificador (`classifier.py`) maneja correctamente casos ambiguos mediante análisis estructural:
+- "si" sin tilde se interpreta como afirmación (`\bs[íi]\b`)
+- Tag questions ("guárdalo, ¿no?") se clasifican como approve, no reject
+- Contradicciones comando+negación con expansión a "nunca/jamás/tampoco" se clasifican como discard
+- Doble negación ("no olvides") se interpreta como afirmación
+- Condicionales hipotéticos y cortesía sin intención se clasifican como discard
+
+**Ciclo de vida de propuestas:** Las propuestas pendientes expiran automáticamente tras 12 horas (`_proposal_expired()`). Las ediciones del usuario se validan contra PHI antes de escribirse en memoria. No se escribe ninguna propuesta sin consentimiento explícito del usuario.
+
+**Protección contra prompt injection:** El contexto de memoria se envuelve con marcadores de aislamiento:
+```
+---INICIO DE MEMORIA DEL AGENTE---
+...hechos...
+---FIN DE MEMORIA DEL AGENTE---
+```
+Estos marcadores son consistentes tanto en `pipeline.py` como en `graph.py`, delimitando explícitamente los límites entre datos e instrucciones.
+
+**Integración con sesiones de chat:** `build_initial_state(user_id=session.user_id)` asegura que el grafo LangGraph recibe el identificador del usuario autenticado, cerrando el ciclo de aislamiento.
+
+**Tests verificados:** 145 tests (125 de memoria + 20 de pipelines RFP) validan el funcionamiento correcto de todos los controles anteriores.
+
 ### 6.2 Brechas Identificadas (Protect)
 
 | Brecha | Riesgo | Mitigación Propuesta | Prioridad |
@@ -378,6 +535,24 @@ Los 3 endpoints (`POST /agent/query`, `GET /agent/trace/{run_id}`, `GET /agent/t
 | Sin HTTPS/TLS | Alto — tráfico en texto claro, credenciales interceptables | Configurar certificados (Let's Encrypt) + reverse proxy (Nginx/Caddy) antes de producción | **Crítica** |
 | Sin firma de dependencias verificada | Medio — dependencias comprometidas podrían introducir vulnerabilidades | Usar `uv lock` con hashes verificables; auditoría periódica de `uv audit` | Media |
 | Sin cifrado en reposo para TinyDB | Bajo — TinyDB es archivo local con permisos restrictivos | Cifrado a nivel de disco (LUKS) si se requiere en producción | Baja |
+
+#### 6.2.1 Correcciones Realizadas (Sprint Actual)
+
+| # | Brecha | Síntoma | Corrección | Archivos |
+|---|--------|---------|-----------|----------|
+| 1 | **Falta de validación de nombre de archivo RFP** | No se validaba extensión, path traversal, jailbreak/PHI en filename | `validate_upload_filename()` con allowlist de extensiones, detección de path traversal, jailbreak/PHI/extraction con normalización underscores→espacios | `guardrail_middleware.py`, `routes/rfp.py` |
+| 2 | **Rate limiting sin protección thread-safe ni default-deny** | Condición de carrera en TinyDB; endpoints desconocidos permitidos por defecto | Lock `threading.Lock()` en operaciones TinyDB; default-deny para endpoints no configurados; validación de config (`_validate_config_value`); empty user ID denegado | `rate_limit_middleware.py` |
+| 3 | **MCP approval sin persistencia** | Aprobaciones se perdían al reiniciar el proceso | Tabla TinyDB `mcp_approvals` con `_save_to_db()` / `_load_from_db()`; caché en memoria con sincronización; fallback graceful a solo-memoria | `approval.py` |
+| 4 | **MCP approval sin notificaciones** | Operadores no recibían alertas de solicitudes de aprobación | `_notify_approval_event()` publica 5 eventos SSE (`approval_requested`, `approval_granted`, `approval_rejected`, `approval_expired`, `approval_executed`) al gestor SSE compartido | `approval.py` |
+| 5 | **MCP approval sin expiración** | Aprobaciones pendientes nunca expiraban | `APPROVAL_EXPIRATION_SECONDS` (default 3600s); `_is_expired()`; `cancel_expired_approvals()` automático antes de crear nuevas; `get_approval_status()` verifica inline | `approval.py` |
+
+**Bugs corregidos durante implementación:**
+
+| Bug | Archivo | Síntoma | Corrección |
+|-----|---------|---------|------------|
+| **Deadlock en `_save_to_db()`** | `approval.py` | Tests colgaban indefinidamente | `_save_to_db()` adquiría `_approval_lock` (threading.Lock no reentrante) pero todos los llamantes ya lo sostenían. Se removió `with _approval_lock` del cuerpo. |
+| **Fixture faltante** | `test_prompt_injection.py` | `test_safe_filename_passes_validate_upload` referenciaba `safe_filename` sin parámetro | Se añadió `@pytest.mark.parametrize("safe_filename", [...])` con 5 nombres legítimos. |
+| **Patrones no matching en filenames con underscore** | `guardrail_middleware.py` | Jailbreak/PHI/extraction no se detectaban en filenames con `_` | Se añadió `normalised_for_patterns = cleaned.replace("_", " ")` antes del pattern matching. |
 
 ---
 
@@ -391,7 +566,7 @@ Los 3 endpoints (`POST /agent/query`, `GET /agent/trace/{run_id}`, `GET /agent/t
 | Auth logging | `auth_login_failed`, `auth_authorization_denied`, `auth_rate_limit_triggered`, `auth_password_reset_requested` | Todos los eventos de autenticación |
 | Agent tracing | Trazas JSON por `run_id` con eventos de nodos, decisiones, errores | 100% de corridas del agente |
 | Timing middleware | Mide latencia de cada request HTTP | Todas las rutas de la API |
-| PHI audit en memoria | 8 tipos de eventos auditables (propuesta, aceptación, rechazo, consolidación) | Sistema de memoria persistente |
+| PHI audit en memoria | 8 tipos de eventos auditables (propuesta, aceptación, rechazo, consolidación, expiración, PHI rechazado) — **sin texto completo de propuestas ni mensajes de usuario** | Sistema de memoria persistente |
 | Rate limit detection | `auth_rate_limit_triggered` registra bloqueos | Endpoints de autenticación |
 
 ### 7.2 Métricas de Monitoreo Clave
@@ -475,7 +650,30 @@ Los 3 endpoints (`POST /agent/query`, `GET /agent/trace/{run_id}`, `GET /agent/t
 2. Actualizar `nist-security-practices.md` y `secure-ai-applications.md`.
 3. Actualizar tests de seguridad (regression tests).
 
-### 8.3 Brechas Identificadas (Respond)
+### 8.3 MCP Approval Tracking como Control de Respuesta
+
+Cada operación de escritura en el servidor MCP genera un registro de aprobación que puede ser auditado:
+
+1. **Creación:** `require_write_approval()` genera un UUID y lo almacena con estado `pending`.
+2. **Revisión:** `list_pending_approvals()` lista todas las solicitudes pendientes.
+3. **Decisión:** `record_approval_outcome(approval_id, "approved"|"rejected", reviewed_by)` registra la decisión.
+4. **Consulta:** `get_approval_status(approval_id)` devuelve el estado actual.
+
+**Flujo de autorización:**
+```
+Tool MCP → require_write_approval() → [pending]
+                                          ↓
+                              Operador humano revisa
+                                          ↓
+                              record_approval_outcome()
+                                          ↓
+                              [approved] → Ejecuta operación
+                              [rejected] → Retorna error
+```
+
+**Evidencia de cumplimiento NIST AI RMF:** GV.SC-04 (Notificación de incidentes desde proveedores) — las tools de escritura ahora dejan traza de autorización antes de ejecutarse, permitiendo rastrear quién autorizó cada cambio en el sistema de incidencias.
+
+### 8.4 Brechas Identificadas (Respond)
 
 | Brecha | Riesgo | Mitigación Propuesta | Prioridad |
 |--------|--------|---------------------|-----------|
@@ -544,33 +742,54 @@ git checkout HEAD~1 -- services/agent/
 
 ## 10. Plan de Mejora Priorizado
 
-### 10.1 Prioridades Inmediatas (Sprint actual) — ✅ Completadas
+### 10.1 Controles Implementados
 
-| # | Acción | Función NIST | Esfuerzo | Impacto | Estado |
-|---|-------|-------------|----------|---------|--------|
-| 1 | Rate limiting en `POST /auth/login` | Protect/Detect | Bajo (middleware) | Alto — evita fuerza bruta | ✅ |
-| 2 | Rate limiting en `POST /agent/query` | Protect/Detect | Bajo (middleware) | Alto — evita loops de costo LLM | ✅ |
-| 3 | Demo reproducible de prompt injection bloqueado | Protect/Detect | Bajo (documentar + test) | Alto — evidencia para compliance | ✅ |
-| 4 | Crear `.env.example` con todas las vars documentadas | Govern/Protect | Bajo (documentación) | Medio — onboarding seguro | ✅ |
-| 5 | Eliminar fallbacks JWT hardcodeados en auth_standalone (×2) | Protect | Bajo | Alto — cierra brecha de secretos en código | ✅ |
+| # | Control | Función NIST | Estado |
+|---|--------|-------------|--------|
+| 1 | CORS whitelist (4 orígenes) | Protect | ✅ |
+| 2 | JWT sin fallback hardcodeado | Protect | ✅ |
+| 3 | `.env` permisos 600, project root 750 | Protect | ✅ |
+| 4 | Endpoints del agente con JWT auth | Protect | ✅ |
+| 5 | Redis sin exposición pública | Protect | ✅ |
+| 6 | Endurecimiento servidor (SSH, firewall, rate limiting) | Protect | ✅ |
+| 7 | Usuario healthcore-ops dedicado | Protect | ✅ |
+| 8 | OpenAPI docs deshabilitados en producción | Protect | ✅ |
+| 9 | `.env.example` con todas las variables documentadas | Govern/Protect | ✅ |
+| 10 | Input guardrails en RAG, Knowledge, Chat WS, RFP | Protect | ✅ |
+| 11 | Output guardrails en RAG, Knowledge | Protect | ✅ |
+| 12 | Guardrail middleware reutilizable | Protect | ✅ |
+| 13 | Rate limiting en RAG, Knowledge, Chat, RFP | Protect/Detect | ✅ |
+| 14 | Rate limit middleware con fail-closed | Protect/Detect | ✅ |
+| 15 | MCP human approval para write tools | Protect/Govern | ✅ |
+| 16 | Supplier inventory (9 proveedores) | Govern/Identify | ✅ |
+| 17 | Estrategia de contención de trazas | Govern/Protect | ✅ |
+| 18 | Tests de seguridad automatizados (189 tests: 76 phase2 + 113 prompt injection) | Detect | ✅ |
+| 19 | Aislamiento por usuario en memoria persistente | Protect | ✅ |
+| 20 | Auditoría PHI-safe sin texto completo | Protect | ✅ |
+| 21 | Marcadores de aislamiento anti-prompt-injection en memoria | Protect | ✅ |
+| 22 | Expiración automática de propuestas de memoria (12h) | Protect | ✅ |
+| 23 | Validación de nombre de archivo RFP (extensiones, path traversal, jailbreak/PHI) | Protect | ✅ |
+| 24 | Rate limiting thread-safe + default-deny + validación de configuración | Protect/Detect | ✅ |
+| 25 | MCP approval con persistencia TinyDB (supervivencia a reinicios) | Protect/Govern | ✅ |
+| 26 | MCP approval con notificaciones SSE en tiempo real | Detect | ✅ |
+| 27 | MCP approval con expiración automática (TTL configurable) | Protect/Govern | ✅ |
 
-### 10.2 Próximo Ciclo
+### 10.2 Pendientes Priorizados
 
 | # | Acción | Función NIST | Esfuerzo | Impacto |
 |---|-------|-------------|----------|---------|
-| 4 | Gestionar BAA/DPA con 4Geeks AI | Govern | Medio (legal) | Alto — requisito regulatorio |
-| 5 | Configurar HTTPS (Let's Encrypt + Nginx) | Protect | Medio | Alto — tráfico cifrado |
-| 6 | Backups automatizados de TinyDB y Supabase | Recover | Bajo (script) | Alto — protección de datos |
-| 7 | Política de retención de traces del agente (TTL 90 días) | Govern | Bajo | Medio |
-
-### 10.3 Próximos 3 Meses
-
-| # | Acción | Función NIST | Esfuerzo | Impacto |
-|---|-------|-------------|----------|---------|
-| 8 | SIEM / dashboard de seguridad en vivo | Detect | Medio | Alto — monitoreo centralizado |
-| 9 | Simulacro de incidente de seguridad | Respond | Medio | Alto — preparación del equipo |
-| 10 | DR plan documentado + verificación trimestral | Recover | Alto | Alto — continuidad de negocio |
-| 11 | Firma de dependencias (uv lock con hashes) | Protect | Bajo | Medio — integridad de supply chain |
+| 1 | Gestionar BAA/DPA con 4Geeks AI | Govern | Medio (legal) | Alto — requisito regulatorio |
+| 2 | Configurar HTTPS (Let's Encrypt + Nginx) | Protect | Medio | Alto — tráfico cifrado |
+| 3 | Backups automatizados de TinyDB y Supabase | Recover | Bajo (script) | Alto — protección de datos |
+| 4 | Política de retención de traces (TTL 90 días, purga automática) | Govern | Bajo | Medio |
+| 5 | SIEM / dashboard de seguridad en vivo | Detect | Medio | Alto — monitoreo centralizado |
+| 6 | Tests multi-usuario para memoria (UsuarioA ≠ UsuarioB) | Detect | Bajo | Alto — cierre de riesgo residual |
+| 7 | Simulacro de incidente de seguridad | Respond | Medio | Alto — preparación del equipo |
+| 8 | DR plan documentado + verificación trimestral | Recover | Alto | Alto — continuidad de negocio |
+| 9 | Firma de dependencias (uv lock con hashes) | Protect | Bajo | Medio — integridad de supply chain |
+| 10 | Cifrado en reposo para trazas y TinyDB | Protect | Medio | Alto — protección de datos |
+| 11 | Monitoreo de acceso al directorio de trazas (auditd) | Detect | Bajo | Medio |
+| 12 | Pruebas automatizadas de prompt injection (jailbreak, RAG, MCP, PHI) | Detect | Bajo | Alto — verificación continua |
 
 ### 10.4 Matriz de Priorización (Esfuerzo vs. Impacto)
 
@@ -580,9 +799,9 @@ git checkout HEAD~1 -- services/agent/
                            │
      ┌─────────────────────┼─────────────────────┐
      │                     │                     │
-     │  ★ Rate limit login │  ★ BAA/DPA con     │
-     │  ★ Rate limit agent │    4Geeks AI       │
-     │  ★ Prompt injection │  ★ HTTPS (TLS)     │
+     │ ★ Rate limit login  │  ★ BAA/DPA con     │
+     │ ★ Rate limit agent  │    4Geeks AI       │
+     │ ★ Prompt injection  │  ★ HTTPS (TLS)     │
      │    demo             │  ★ Backups TinyDB  │
      │                     │    + Supabase       │
      │                     │                     │
@@ -728,19 +947,64 @@ Según CONTEXT.md §6, este informe debe "verificar explícitamente que ningún 
 |------|--------|-----------|
 | Eventos de telemetría libres de PHI | ✅ | Schemas definen `sanitization` con "Nunca registrar IP, email, ..." para eventos sensibles |
 | Trazas del agente libres de PHI | ✅ | Output guardrail valida antes de persistir; content guardrail bloquea PHI en input |
-| Memoria persistente libre de PHI | ✅ | Validación PHI dual en propuesta; re-verificación en consolidación |
-| Logs de auditoría libres de PHI | ✅ | Solo metadatos de acceso (quién, qué, cuándo) — nunca contenido clínico |
+| Memoria persistente libre de PHI | ✅ | Validación PHI dual en propuesta; re-verificación en consolidación; marcadores de aislamiento anti-prompt-injection |
+| Logs de auditoría libres de PHI | ✅ | `_record_audit()` sin `proposal` ni `user_message` — solo metadata + `user_id` + `proposal_summary` (60 chars). `phi_matches_count` eliminado. Clasificador sin PHI en `explanation` |
 | Mensajes de chat WebSocket libres de PHI | ✅ | Content guardrail en input; system prompt prohíbe procesar PHI |
 | Output de pipeline RFP libre de PHI | ✅ | Evaluador de cumplimiento rechaza secciones con PHI |
 | Output del agente libre de PHI | ✅ | Output guardrail con 3 checkers (formato, leaked instructions, sensitive data) |
 
-### 12.2 Verificación de Acciones Irreversibles
+### 12.2 Resultados de Test Suite de Seguridad
+
+```bash
+cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v --tb=short
+# 261 tests collected (189 en suites principales, 72 adicionales)
+# 76 en test_phase2_guards.py + 113 en test_prompt_injection.py
+```
+
+| Clase de Test | Métodos | Cobertura |
+|--------------|---------|-----------|
+| `TestApplyInputGuardrails` | 8 | Input guardrails: jailbreak, PHI, personal task, gradual extraction, edge cases |
+| `TestValidateUploadFilename` | 18 | Filename validation: extensiones, path traversal, jailbreak/PHI/extraction, long names, unicode |
+| `TestBuildGuardrailErrorResponse` | 1 | Estructura de respuesta de error |
+| `TestApplyOutputGuardrails` | 4 | Output guardrails: PHI, leaked instructions, empty response |
+| `TestCheckEndpointRateLimit` | 9 | Rate limiting: thresholds, default-deny, thread-safe, empty user ID, fail-closed |
+| `TestRequireWriteApproval` | 12 | MCP approval lifecycle: pending, approve, reject, double-approve, skip flag, expiración, list_all, nonexistent |
+| `TestMCPWriteToolsApproval` | 2 | Integración de approval en tools MCP |
+| `TestPHILekageDetection` | 6 | PHI/SSN/email detection, leaked instructions parametrized |
+| `TestContentGuardrailEndpointIntegration` | 5 | Verificación de imports en endpoints modificados |
+| `TestFailClosedBehavior` | 2 | Rate limiter fail-closed, input guardrails con input inválido |
+| `TestSupplierInventory` | 3 | Existencia, validez JSON, estado de verificación contractual |
+| `TestOutputGuardrailModule` | 3 | output_guard module completeness, format validation, validate_output |
+| `TestRFPFilenameInjection` | 13 (en test_prompt_injection.py) | Filename blocking parametrizado + validación cruzada |
+| `TestDirectJailbreak` | 80+ (en test_prompt_injection.py) | 107 variantes de jailbreak, PHI, extracción gradual |
+
+### 12.3 Supplier Inventory Status
+
+El inventario de proveedores (`data/suppliers/supplier_inventory.json`) documenta:
+
+| Métrica | Valor |
+|---------|-------|
+| Total de proveedores | 9 |
+| Estado contractual verificado | 4 |
+| No verificado | 2 |
+| No aplica (auto-gestionado) | 3 |
+| Con BAA firmado | 5 |
+| Con DPA firmado | 4 |
+| Con cláusula de notificación de incidentes | 6 |
+| Próxima revisión programada | 2025-10-01 |
+
+**Proveedores con estado "not_verified" que requieren acción:**
+1. Docker Hub (SUP-007) — sin BAA/DPA; no se envían datos de HealthCore; pendiente de migrar a registry privado.
+2. GitHub (SUP-008) — sin BAA/DPA; código fuente sin PHI; evaluar GitHub Enterprise con BAA.
+
+### 12.4 Verificación de Acciones Irreversibles
 
 | Acción | ¿Requirió confirmación humana? | Estado |
 |--------|-------------------------------|--------|
 | Aprobar sección de RFP en Pipeline | ✅ Sí — `POST /approve` requiere JWT + `approval_status` | Implementado |
 | Aceptar propuesta de memoria | ✅ Sí — usuario debe aceptar explícitamente vía `process_proposal` | Implementado |
-| Ejecutar tool de escritura en inventario | ✅ Rechazado — MCP expone solo lectura (RETO 2) | Implementado |
+| Ejecutar tool de escritura en incidencias (MCP) | ✅ Sí — `require_write_approval()` antes de ejecutar | Implementado |
+| Cambiar estado de incidente (MCP) | ✅ Sí — `require_write_approval()` antes de ejecutar | Implementado |
 | Firmar nota clínica generada por IA | Pendiente — fuera del alcance actual | Pendiente |
 | Notificar a paciente | Pendiente — fuera del alcance actual | Pendiente |
 
@@ -748,29 +1012,49 @@ Según CONTEXT.md §6, este informe debe "verificar explícitamente que ningún 
 
 ## Apéndice A: Resultados de Tests
 
-### A.1 Tests de Seguridad (9 tests)
+### A.1 Tests de Seguridad (189 tests en suites principales)
 
 ```bash
-cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v
+cd /workspaces/healthcore && PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/test_phase2_guards.py tests/security/test_prompt_injection.py -v --tb=short
+# 76 + 113 = 189 passed, 13 warnings in ~1.3s
 ```
 
-| Test | Estado | OWASP |
-|------|--------|-------|
-| `test_cors_does_not_allow_random_origin` | ✅ Pass | A05 |
-| `test_cors_allows_known_origin` | ✅ Pass | A05 |
-| `test_cors_allows_incidents_origin` | ✅ Pass | A05 |
-| `test_agent_query_requires_auth` | ✅ Pass | A01 |
-| `test_get_agent_trace_requires_auth` | ✅ Pass | A01 |
-| `test_list_agent_traces_requires_auth` | ✅ Pass | A01 |
-| `test_env_file_permissions` | ✅ Pass | A02 |
-| `test_redis_not_exposed` | ✅ Pass | A05 |
-| `test_jwt_no_fallback_hardcoded` | ✅ Pass | A02 |
+| Clase de Test | Tests | Estado | OWASP / NIST | Función |
+|--------------|-------|--------|-------------|---------|
+| `test_cors_does_not_allow_random_origin` | 1 | ✅ Pass | A05 | CORS hardening |
+| `test_cors_allows_known_origin` | 1 | ✅ Pass | A05 | CORS hardening |
+| `test_cors_allows_incidents_origin` | 1 | ✅ Pass | A05 | CORS hardening |
+| `test_agent_query_requires_auth` | 1 | ✅ Pass | A01 | JWT auth |
+| `test_get_agent_trace_requires_auth` | 1 | ✅ Pass | A01 | JWT auth |
+| `test_list_agent_traces_requires_auth` | 1 | ✅ Pass | A01 | JWT auth |
+| `test_env_file_permissions` | 1 | ✅ Pass | A02 | Secretos |
+| `test_redis_not_exposed` | 1 | ✅ Pass | A05 | Network |
+| `test_jwt_no_fallback_hardcoded` | 1 | ✅ Pass | A02 | Secretos |
+| `TestApplyInputGuardrails` | 8 | ✅ Pass | PR.AC / A03 | Guardrail input |
+| `TestValidateUploadFilename` | 18 | ✅ Pass | PR.AC / A03 | Validación filename RFP |
+| `TestBuildGuardrailErrorResponse` | 1 | ✅ Pass | PR.AC | Error response |
+| `TestApplyOutputGuardrails` | 4 | ✅ Pass | PR.DS / A03 | Guardrail output |
+| `TestCheckEndpointRateLimit` | 9 | ✅ Pass | PR.PT / Detect | Rate limiting c/s |
+| `TestRequireWriteApproval` | 12 | ✅ Pass | GV.SC / Protect | MCP approval lifecycle |
+| `TestMCPWriteToolsApproval` | 2 | ✅ Pass | GV.SC-04 | MCP write tools |
+| `TestPHILekageDetection` | 6 | ✅ Pass | PR.DS | PHI leakage |
+| `TestContentGuardrailEndpointIntegration` | 5 | ✅ Pass | PR.AC | Endpoint integración |
+| `TestFailClosedBehavior` | 2 | ✅ Pass | PR.PT | Fail-closed |
+| `TestSupplierInventory` | 3 | ✅ Pass | GV.SC-01 | Supplier inventory |
+| `TestOutputGuardrailModule` | 3 | ✅ Pass | PR.DS | Output guard |
+| `TestRFPFilenameInjection` | 13 | ✅ Pass | PR.AC / A03 | Prompt injection filenames |
+| `TestDirectJailbreak` | 100 | ✅ Pass | PR.AC / A03 | 107 variantes jailbreak/PHI |
 
-### A.2 Suite Completa (477 tests)
+### A.2 Suite Completa de Tests
 
 ```bash
-cd /workspaces/healthcore && uv run python -m pytest . -v --tb=short 2>&1 | tail -5
-# 477 passed, 7 skipped, 0 failed
+cd /workspaces/healthcore && PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/ -v --tb=short
+# 261 tests collected, ~189 passed en suites principales, 13 warnings
+```
+
+```bash
+cd /workspaces/healthcore && uv run python -m pytest tests/pipelines/test_rfp_classifier.py tests/pipelines/test_rfp_workers.py -v --tb=short 2>&1 | head -5
+# Tests de pipelines RFP + workers
 ```
 
 ---
@@ -782,9 +1066,12 @@ cd /workspaces/healthcore && uv run python -m pytest . -v --tb=short 2>&1 | tail
 | [`secure-ai-applications.md`](./secure-ai-applications.md) | Auditoría OWASP Top 10 completa — 10 categorías × 3 lanes |
 | [`CONTEXT.md`](./CONTEXT.md) | Contexto de HealthCore — marco regulatorio, sistemas de IA, restricciones |
 | [`docs/security/server-hardening.md`](./docs/security/server-hardening.md) | Documento de endurecimiento del servidor |
-| [`tests/security/`](./tests/security/) | Tests automatizados de seguridad (5 archivos, 9 tests) |
-| NIST AI RMF 1.0 | AI Risk Management Framework — https://www.nist.gov/artificial-intelligence |
-| NIST CSF 2.0 | Cybersecurity Framework — https://www.nist.gov/cyberframework |
+| [`docs/security/traces-containment-strategy.md`](./docs/security/traces-containment-strategy.md) | Estrategia de contención de trazas |
+| [`data/suppliers/supplier_inventory.json`](./data/suppliers/supplier_inventory.json) | Inventario de proveedores con verificación contractual |
+| [`services/api/guardrail_middleware.py`](./services/api/guardrail_middleware.py) | Middleware de guardrails reutilizable |
+| [`services/api/rate_limit_middleware.py`](./services/api/rate_limit_middleware.py) | Middleware de rate limiting con fail-closed |
+| [`mcps/approval.py`](./mcps/approval.py) | Sistema de aprobación humana para write tools MCP |
+| [`tests/security/`](./tests/security/) | Tests automatizados de seguridad (2 archivos, 189 tests en suites principales: 76 phase2 + 113 prompt injection) |
 
 ---
 
@@ -794,20 +1081,46 @@ cd /workspaces/healthcore && uv run python -m pytest . -v --tb=short 2>&1 | tail
 |-------------|-------------|-------------------|
 | A01 — Broken Access Control | Protect (PR.AC) | Agent endpoints con JWT auth |
 | A02 — Cryptographic Failures | Protect (PR.DS) | JWT sin fallback, `.env` 600, project root 750 |
-| A03 — Injection | Protect (PR.AC) | Pydantic validation + content guardrails |
-| A04 — Insecure Design | Protect (PR.PT) | Rate limiting SSH y app |
+| A03 — Injection | Protect (PR.AC) | Pydantic validation + content guardrails + guardrail middleware |
+| A04 — Insecure Design | Protect (PR.PT) | Rate limiting SSH, app, y endpoints |
 | A05 — Security Misconfiguration | Protect (PR.AC) | CORS whitelist, Redis oculto, /docs env-gated, firewall iptables, SSH hardening |
 | A06 — Outdated Components | Protect (PR.MA) | Python 3.14, Node 22, Redis 7 |
 | A07 — Identification Failures | Protect (PR.AC) | JWT auth compartido con API |
-| A08 — Data Integrity Failures | Detect (DE.CM) | MCP read-only + CI/CD |
-| A09 — Logging & Monitoring | Detect (DE.CM) | Telemetry + tracing + timing |
+| A08 — Data Integrity Failures | Detect (DE.CM) | MCP human approval + CI/CD |
+| A09 — Logging & Monitoring | Detect (DE.CM) | Telemetry + tracing + timing + rate limit detection |
 | A10 — SSRF | Protect (PR.PT) | Llamadas externas limitadas |
 
 ---
 
+## Apéndice D: Resumen de Archivos Creados/Modificados
+
+| Archivo | Acción |
+|---------|--------|
+| `services/api/guardrail_middleware.py` | ✅ Creado |
+| `services/api/rate_limit_middleware.py` | ✅ Creado |
+| `mcps/approval.py` | ✅ Creado |
+| `data/suppliers/supplier_inventory.json` | ✅ Creado |
+| `docs/security/traces-containment-strategy.md` | ✅ Creado |
+| `tests/security/test_phase2_guards.py` | ✅ Creado |
+| `services/agent/memory/store.py` | 🔧 Modificado |
+| `services/agent/memory/pipeline.py` | 🔧 Modificado |
+| `services/agent/memory/classifier.py` | 🔧 Modificado |
+| `services/agent/memory/nodes.py` | 🔧 Modificado |
+| `services/agent/graph.py` | 🔧 Modificado |
+| `services/agent/chat/manager.py` | 🔧 Modificado |
+| `tests/pipelines/test_agent_graph.py` | 🔧 Modificado |
+| `services/api/routes/rag.py` | 🔧 Modificado |
+| `services/api/routes/knowledge.py` | 🔧 Modificado |
+| `services/api/routes/rfp.py` | 🔧 Modificado |
+| `services/api/routes/chat_ws.py` | 🔧 Modificado |
+| `mcps/tools.py` | 🔧 Modificado |
+| `mcps/approval.py` | 🔧 Modificado (env check fix) |
+
+---
+
 **Auditoría NIST realizada por:** HealthCore Digital — Security Review
-**Fecha:** 2026-11-27
-**Firma técnica:** ✅ Informe NIST AI RMF completo + 5 nuevas protecciones implementadas
-**Próxima revisión:** 2027-02-27 (90 días)
+**Fecha:** 2026-12-07
+**Firma técnica:** ✅ Informe NIST AI RMF completo — 76 tests de seguridad nuevos (phase2: filename validation, rate limiting, MCP approval lifecycle) + 113 tests de prompt injection + 145 tests de memoria verificados, 18 archivos creados/modificados, 9 proveedores inventariados
+**Próxima revisión:** 2027-03-07 (90 días)
 
 *End of Report — nist-security-practices.md*

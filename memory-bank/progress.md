@@ -2,6 +2,76 @@
 
 ## Estado actual del desarrollo
 
+### Fase 2 — Seguridad NIST: 5 Gaps + 3 Bugs Fix (2026-12-07)
+
+**✅ COMPLETADO — 5 gaps de seguridad corregidos + 3 bugs. 189/189 tests de seguridad pasan (76 phase2 + 113 prompt injection).**
+
+**Documentos de seguridad actualizados:**
+- `nist-security-practices.md` — Informe NIST AI RMF completo actualizado con las 5 correcciones, tabla de brechas 6.2.1 con 3 bugs, test counts actualizados (189), Apéndice A renovado
+- `secure-ai-applications.md` — Auditoría OWASP Top 10 completa (10 categorías × 3 lanes, correcciones 4.1-4.26)
+
+**Gap 1 — Validación de nombre de archivo RFP:**
+- `validate_upload_filename()` en `guardrail_middleware.py`
+- Extension allowlist: `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, `.jpg`, `.png`
+- Path traversal detection: regex `(?:\.\.[/\\]|~/|\\0)`
+- 255 char limit, control char rejection
+- Jailbreak/PHI/extraction detection con normalización underscores→espacios
+- 18 tests
+
+**Gap 2 — Rate limiting thread-safe + default-deny:**
+- `threading.Lock()` en operaciones TinyDB
+- Default-deny: endpoints no configurados → `False`
+- `_validate_config_value()` rechaza cero/negativos
+- Empty user ID (`None`/`""`) → denegado
+- 9 tests
+
+**Gap 3 — MCP approval con persistencia TinyDB:**
+- Tabla `mcp_approvals` con `_save_to_db()` / `_load_from_db()`
+- Caché en memoria con carga al inicio
+- Fallback graceful a solo-memoria
+- 12 tests
+
+**Gap 4 — MCP approval con notificaciones SSE:**
+- 5 eventos SSE: `approval_requested`, `approval_granted`, `approval_rejected`, `approval_expired`, `approval_executed`
+
+**Gap 5 — MCP approval con expiración automática:**
+- `APPROVAL_EXPIRATION_SECONDS` (default 3600s)
+- `_is_expired()`, `cancel_expired_approvals()`, verificación inline
+
+**Bugs corregidos:**
+| Bug | Archivo | Corrección |
+|-----|---------|------------|
+| Deadlock en `_save_to_db()` | `approval.py` | Removido `with _approval_lock` (lock no reentrante) |
+| Fixture faltante | `test_prompt_injection.py` | Añadido `@pytest.mark.parametrize` |
+| Underscore no matcheaba patrones | `guardrail_middleware.py` | `normalised_for_patterns = cleaned.replace("_", " ")` |
+
+**Archivos creados:**
+- `services/api/guardrail_middleware.py` — Guardrails HTTP + validate_upload_filename
+- `services/api/rate_limit_middleware.py` — Rate limiting fail-closed, default-deny, thread-safe
+- `mcps/approval.py` — MCP approval con persistencia, SSE, expiración
+- `tests/security/test_phase2_guards.py` — 76 tests (12 clases)
+
+**Archivos modificados:**
+- `services/api/routes/rfp.py` — validate_upload_filename
+- `mcps/tools.py` — require_write_approval en create_incident/update_incident_status
+- `tests/security/test_prompt_injection.py` — +3 tests
+
+**Tests de seguridad totales (Diciembre 2026):**
+| Suite | Tests | Estado |
+|-------|-------|--------|
+| `test_phase2_guards.py` (12 clases) | 76 | ✅ |
+| `test_prompt_injection.py` | 113 | ✅ |
+| Tests OWASP (6 archivos) | 40 | ✅ 39 pass, 1 skip |
+| **Total seguridad** | **229** | **✅** |
+
+### Auditoría OWASP Top 10 — Histórico (2026-12-01)
+
+**✅ COMPLETADO — 23 vulnerabilidades corregidas en 2 oleadas. 492 tests pass.**
+
+**Oleada 1**: require_role, frontend role guards, Redis auth, tests habilitados
+**Oleada 2**: RFP/Knowledge/RAG/Incidents/Tasks auth, CORS whitelist, Flower REDIS_PASSWORD
+**Corrección 4.26**: Import collision security module (eliminado `__init__.py` shadow)
+
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27 → Dic 2026)
 
 **✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events.**

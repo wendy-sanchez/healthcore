@@ -63,6 +63,8 @@ _PHI_OUTPUT_PATTERNS: list[str] = [
     r"patient\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b",
     # SSN
     r"\b\d{3}-\d{2}-\d{4}\b",
+    # Diagnóstico / diagnosis de [Name] [Name] (clinical context with name)
+    r"\b(?:diagn[oó]stico|diagnosis)\s+de\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b",
     # MRN / EXP / PAT + dígitos
     r"\b(MRN|EX[AP]|HCC|PAT|HIST|NHS|SSN)\s*[-:_]?\s*\d{4,}\b",
     # Teléfono completo

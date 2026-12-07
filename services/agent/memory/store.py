@@ -8,6 +8,7 @@ Estructura en TinyDB:
   - ``memory_facts`` (table) — Hechos operativos consolidados y aprobados.
     Cada fact tiene:
       - id (int, auto)
+      - user_id (str): Usuario propietario del hecho
       - content (str): El hecho en sí
       - category (str): 'operational', 'incident_pattern', 'staff_preference'
       - source_run_id (str): run_id que originó la propuesta
@@ -15,9 +16,10 @@ Estructura en TinyDB:
       - consolidated (bool): si es un consolidado de facts anteriores
       - expires_at (str | None): timestamp ISO de expiración
 
-  - ``pending_proposal`` (table) — Una única propuesta pendiente (0 o 1 docs).
+  - ``pending_proposal`` (table) — Una única propuesta pendiente por usuario (0 o 1 docs).
     Cada propuesta tiene:
       - id (int, auto)
+      - user_id (str): Usuario al que pertenece la propuesta
       - proposal (str): Qué se propone recordar
       - reason (str): Por qué vale la pena recordarlo
       - category (str): Categoría del fact propuesto
@@ -29,19 +31,26 @@ Estructura en TinyDB:
   - ``audit_log`` (table) — Registro auditable de cada decisión.
     Cada entrada tiene:
       - id (int, auto)
+      - user_id (str): Usuario asociado al evento
       - event_type (str): 'proposed' | 'approved' | 'rejected' | 'discarded'
                           | 'consolidated' | 'expired' | 'phi_rejected'
       - run_id (str): run_id asociado
-      - proposal (dict | None): La propuesta completa en el momento del evento
-      - user_message (str | None): Mensaje del usuario que provocó la decisión
+      - proposal_summary (str | None): Resumen seguro de la propuesta (primeros 60 chars)
       - classification (str | None): Cómo se clasificó la intención del usuario
-      - detail (str | None): Detalle adicional
+      - detail (str | None): Detalle adicional (NUNCA incluye PHI, texto completo ni matches)
       - timestamp (str): timestamp ISO
 
 PHI validation:
   - Cada propuesta pasa por ``validate_phi_safe()`` antes de mostrarse al usuario.
   - La consolidación también re-valida PHI antes de escribir.
+  - Los registros de auditoría NUNCA incluyen texto completo de propuestas,
+    mensajes de usuario, ni coincidencias PHI.
   - Lista de patrones PHI configurada en el validador.
+
+Segregación por usuario:
+  - Todas las operaciones (pendientes, hechos, auditoría) están aisladas por ``user_id``.
+  - ``pending_proposal`` es 0-1 por usuario, no global.
+  - ``memory_facts`` y ``audit_log`` se filtran por ``user_id``.
 """
 
 from __future__ import annotations
@@ -330,18 +339,39 @@ def _serializable(doc: dict[str, Any]) -> dict[str, Any]:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def has_pending_proposal() -> bool:
-    """Verifica si existe una propuesta pendiente."""
+def has_pending_proposal(user_id: str = "") -> bool:
+    """Verifica si existe una propuesta pendiente para el usuario indicado.
+
+    Args:
+        user_id: Identificador del usuario. Usa cadena vacía como fallback.
+
+    Returns:
+        True si hay una propuesta pendiente para ese usuario.
+    """
     db = _get_db()
     table = db.table("pending_proposal")
+    if user_id:
+        ProposalQuery = Query()
+        return len(table.search(ProposalQuery.user_id == user_id)) > 0
     return len(table) > 0
 
 
-def get_pending_proposal() -> dict[str, Any] | None:
-    """Obtiene la propuesta pendiente actual, o None."""
+def get_pending_proposal(user_id: str = "") -> dict[str, Any] | None:
+    """Obtiene la propuesta pendiente para el usuario, o None.
+
+    Args:
+        user_id: Identificador del usuario.
+
+    Returns:
+        La propuesta pendiente serializable, o None si no existe.
+    """
     db = _get_db()
     table = db.table("pending_proposal")
-    docs = table.all()
+    if user_id:
+        ProposalQuery = Query()
+        docs = table.search(ProposalQuery.user_id == user_id)
+    else:
+        docs = table.all()
     if not docs:
         return None
     return _serializable(docs[0])
@@ -353,8 +383,9 @@ def set_pending_proposal(
     category: str,
     source_run_id: str,
     source_question: str,
+    user_id: str = "",
 ) -> dict[str, Any] | None:
-    """Establece una propuesta pendiente (falla si ya hay una).
+    """Establece una propuesta pendiente (falla si ya hay una para ese usuario).
 
     Args:
         proposal: Qué se propone recordar.
@@ -362,32 +393,37 @@ def set_pending_proposal(
         category: Categoría del hecho.
         source_run_id: run_id que originó la propuesta.
         source_question: Pregunta del usuario que motivó la propuesta.
+        user_id: Identificador del usuario.
 
     Returns:
         La propuesta creada, o None si ya hay una pendiente.
     """
-    if has_pending_proposal():
-        logger.warning("Intento de crear propuesta cuando ya hay una pendiente.")
+    if has_pending_proposal(user_id=user_id):
+        logger.warning(
+            "Intento de crear propuesta cuando ya hay una pendiente (user=%s).",
+            user_id or "?",
+        )
         return None
 
     # Validación PHI antes de guardar
     phi_safe, phi_matches = validate_phi_safe(proposal)
     if not phi_safe:
         logger.warning(
-            "Propuesta rechazada por PHI: coincidencias=%s, propuesta='%s'",
-            phi_matches, proposal[:100],
+            "Propuesta rechazada por PHI (user=%s): %d coincidencias",
+            user_id or "?", len(phi_matches),
         )
         _record_audit(
             event_type="phi_rejected",
             run_id=source_run_id,
-            proposal={"proposal": proposal, "reason": reason, "category": category},
-            detail=f"Contenía PHI: {phi_matches}",
+            user_id=user_id,
+            detail="Propuesta rechazada por PHI.",
         )
         return None
 
     db = _get_db()
     table = db.table("pending_proposal")
     doc = {
+        "user_id": user_id,
         "proposal": proposal,
         "reason": reason,
         "category": category,
@@ -403,20 +439,29 @@ def set_pending_proposal(
     _record_audit(
         event_type="proposed",
         run_id=source_run_id,
-        proposal=doc,
+        user_id=user_id,
         detail=f"Propuesta creada (categoría: {category})",
     )
 
-    logger.info("Propuesta de memoria creada (id=%s): '%s'", doc_id, proposal[:80])
+    logger.info("Propuesta de memoria creada (user=%s, id=%s)", user_id or "?", doc_id)
     return _serializable(doc)
 
 
-def clear_pending_proposal() -> None:
-    """Elimina la propuesta pendiente actual."""
+def clear_pending_proposal(user_id: str = "") -> None:
+    """Elimina la propuesta pendiente del usuario indicado.
+
+    Args:
+        user_id: Identificador del usuario. Si es vacío, elimina todas.
+    """
     db = _get_db()
     table = db.table("pending_proposal")
-    table.truncate()
-    logger.debug("Propuesta pendiente eliminada.")
+    if user_id:
+        ProposalQuery = Query()
+        table.remove(ProposalQuery.user_id == user_id)
+        logger.debug("Propuesta pendiente eliminada para user=%s.", user_id)
+    else:
+        table.truncate()
+        logger.debug("Todas las propuestas pendientes eliminadas.")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -431,6 +476,7 @@ def add_fact(
     approved_at: str | None = None,
     consolidated: bool = False,
     expires_at: str | None = None,
+    user_id: str = "",
 ) -> dict[str, Any] | None:
     """Agrega un hecho a la memoria del agente.
 
@@ -441,21 +487,21 @@ def add_fact(
         approved_at: Timestamp de aprobación (None = usar ahora).
         consolidated: Si es un registro de consolidación.
         expires_at: Timestamp de expiración opcional.
+        user_id: Identificador del usuario duenio del hecho.
 
     Returns:
         El hecho creado, o None si el contenido contenía PHI.
     """
     # Validación PHI antes de escribir
-    phi_safe, phi_matches = validate_phi_safe(content)
+    phi_safe, _ = validate_phi_safe(content)
     if not phi_safe:
         logger.warning(
-            "add_fact rechazado por PHI (%d coincidencias)",
-            len(phi_matches),
+            "add_fact rechazado por PHI (user=%s)", user_id or "?",
         )
         _record_audit(
             event_type="phi_rejected",
             run_id=source_run_id,
-            proposal=None,
+            user_id=user_id,
             detail="add_fact rechazó escritura por PHI",
         )
         return None
@@ -472,6 +518,7 @@ def add_fact(
         expires_at = _now_plus_days(_DEFAULT_TTL_DAYS)
 
     doc = {
+        "user_id": user_id,
         "content": content,
         "category": category,
         "source_run_id": source_run_id,
@@ -483,12 +530,19 @@ def add_fact(
     # Persistir el doc_id como campo "id" en la BD para poder referenciarlo después
     table.update({"id": doc_id}, doc_ids=[doc_id])
     doc["id"] = doc_id
-    logger.info("Hecho agregado a memoria (id=%s): '%s'", doc_id, content[:80])
+    logger.info("Hecho agregado a memoria (user=%s, id=%s)", user_id or "?", doc_id)
     return _serializable(doc)
 
 
-def get_all_facts() -> list[dict[str, Any]]:
-    """Obtiene todos los hechos de memoria no expirados."""
+def get_all_facts(user_id: str = "") -> list[dict[str, Any]]:
+    """Obtiene los hechos de memoria no expirados. Filtra por usuario si se especifica.
+
+    Args:
+        user_id: Si se proporciona, solo retorna hechos de ese usuario.
+
+    Returns:
+        Lista de hechos serializables.
+    """
     db = _get_db()
     table = db.table("memory_facts")
     now = _now()
@@ -497,30 +551,35 @@ def get_all_facts() -> list[dict[str, Any]]:
         expires_at = doc.get("expires_at")
         if expires_at and expires_at < now:
             continue
+        if user_id and doc.get("user_id", "") != user_id:
+            continue
         facts.append(_serializable(doc))
     return facts
 
 
-def get_facts_by_category(category: str) -> list[dict[str, Any]]:
+def get_facts_by_category(category: str, user_id: str = "") -> list[dict[str, Any]]:
     """Obtiene hechos de una categoría específica."""
-    return [f for f in get_all_facts() if f.get("category") == category]
+    return [f for f in get_all_facts(user_id=user_id) if f.get("category") == category]
 
 
-def delete_fact(fact_id: int) -> bool:
-    """Elimina un hecho por su ID."""
+def delete_fact(fact_id: int, user_id: str = "") -> bool:
+    """Elimina un hecho por su ID. Si se especifica user_id, solo elimina si pertenece al usuario."""
     db = _get_db()
     table = db.table("memory_facts")
     doc = table.get(doc_id=fact_id)
     if doc is None:
+        return False
+    if user_id and doc.get("user_id", "") != user_id:
+        logger.warning("Intento de eliminar fact de otro usuario (id=%s).", fact_id)
         return False
     table.remove(doc_ids=[fact_id])
     logger.info("Hecho eliminado de memoria (id=%s).", fact_id)
     return True
 
 
-def count_facts() -> int:
+def count_facts(user_id: str = "") -> int:
     """Número actual de hechos en memoria (no expirados)."""
-    return len(get_all_facts())
+    return len(get_all_facts(user_id=user_id))
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -531,20 +590,18 @@ def count_facts() -> int:
 def _record_audit(
     event_type: str,
     run_id: str,
-    proposal: dict[str, Any] | None = None,
-    user_message: str | None = None,
+    user_id: str = "",
     classification: str | None = None,
     detail: str | None = None,
 ) -> dict[str, Any]:
-    """Registra un evento de auditoría.
+    """Registra un evento de auditoría (PHI-safe: sin texto completo de propuestas ni mensajes).
 
     Args:
         event_type: Tipo de evento ('proposed', 'approved', 'rejected', etc.).
         run_id: run_id asociado.
-        proposal: La propuesta en el momento del evento (opcional).
-        user_message: Mensaje del usuario (opcional).
+        user_id: Identificador del usuario asociado al evento.
         classification: Clasificación de intención (opcional).
-        detail: Detalle adicional (opcional).
+        detail: Detalle adicional (NUNCA incluye texto completo, PHI ni coincidencias).
 
     Returns:
         La entrada de auditoría creada.
@@ -554,8 +611,7 @@ def _record_audit(
     entry = {
         "event_type": event_type,
         "run_id": run_id,
-        "proposal": proposal,
-        "user_message": user_message,
+        "user_id": user_id,
         "classification": classification,
         "detail": detail,
         "timestamp": _now(),
@@ -569,12 +625,14 @@ def _record_audit(
 def get_audit_log(
     limit: int = 50,
     event_type: str | None = None,
+    user_id: str = "",
 ) -> list[dict[str, Any]]:
-    """Obtiene entradas del registro de auditoría.
+    """Obtiene entradas del registro de auditoría (PHI-safe: sin proposal ni user_message).
 
     Args:
         limit: Número máximo de entradas.
         event_type: Filtrar por tipo de evento (opcional).
+        user_id: Filtrar por usuario (opcional).
 
     Returns:
         Lista de entradas de auditoría, ordenadas por timestamp descendente.
@@ -591,6 +649,8 @@ def get_audit_log(
     result = [_serializable(e) for e in sorted_entries]
     if event_type:
         result = [e for e in result if e.get("event_type") == event_type]
+    if user_id:
+        result = [e for e in result if e.get("user_id") == user_id]
     return result[:limit]
 
 
@@ -605,7 +665,7 @@ _MAX_FACTS_BEFORE_CONSOLIDATION = 50
 _DEFAULT_TTL_DAYS = 90
 
 
-def consolidate_memory(force: bool = False) -> list[dict[str, Any]]:
+def consolidate_memory(force: bool = False, user_id: str = "") -> list[dict[str, Any]]:
     """Consolida la memoria si es necesario.
 
     Estrategia:
@@ -620,11 +680,12 @@ def consolidate_memory(force: bool = False) -> list[dict[str, Any]]:
 
     Args:
         force: Si True, consolida aunque no se haya superado el límite.
+        user_id: Usuario cuyos hechos consolidar.
 
     Returns:
         Lista de hechos consolidados creados (vacía si no hubo consolidación).
     """
-    facts = get_all_facts()
+    facts = get_all_facts(user_id=user_id)
     if not force and len(facts) < _MAX_FACTS_BEFORE_CONSOLIDATION:
         logger.info(
             "Consolidación no necesaria: %s hechos (límite: %s)",
@@ -654,16 +715,16 @@ def consolidate_memory(force: bool = False) -> list[dict[str, Any]]:
             continue
 
         # Re-validar PHI en el resumen
-        phi_safe, phi_matches = validate_phi_safe(summary)
+        phi_safe, _ = validate_phi_safe(summary)
         if not phi_safe:
             logger.warning(
-                "Consolidación omitida para categoría '%s': el resumen contiene PHI: %s",
-                category, phi_matches,
+                "Consolidación omitida para categoría '%s': el resumen contiene PHI",
+                category,
             )
             _record_audit(
                 event_type="consolidated",
                 run_id="_consolidation_",
-                proposal=None,
+                user_id=user_id,
                 detail=f"Consolidación omitida para '{category}': resumen contenía PHI",
             )
             continue
@@ -676,6 +737,7 @@ def consolidate_memory(force: bool = False) -> list[dict[str, Any]]:
             approved_at=now,
             consolidated=True,
             expires_at=None,  # Los consolidados no expiran por TTL automático
+            user_id=user_id,
         )
         created.append(consolidated_fact)
 
@@ -697,7 +759,7 @@ def consolidate_memory(force: bool = False) -> list[dict[str, Any]]:
         _record_audit(
             event_type="consolidated",
             run_id="_consolidation_",
-            proposal=None,
+            user_id=user_id,
             detail=(
                 f"Consolidados {len(cat_facts)} hechos de '{category}' "
                 f"en 1 resumen. Originales expiran en {_DEFAULT_TTL_DAYS} días."

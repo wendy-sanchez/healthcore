@@ -1,103 +1,137 @@
 # Active Context
 
-## Contexto de Sesión — Diciembre 2026 (SSE + Pipeline + Security Hardening V2)
-## OWASP Top 10 Security Audit & Server Hardening — Revisión Extendida (2026-12-01)
+## Contexto de Sesión — Diciembre 2026 (Fase 2 Seguridad: 5 Gaps + 3 Bugs Fix)
 
-**Estado: ✅ COMPLETADO — Auditoría OWASP Top 10 completa + revisión extendida, 23 vulnerabilidades corregidas, 492 tests pass (1 skip)**
+## Fase 2 — Seguridad NIST + OWASP: 5 Gaps Corregidos (2026-12-07)
+
+**Estado: ✅ COMPLETADO — 5 gaps de seguridad implementados + 3 bugs corregidos. 189/189 tests de seguridad pasan (76 phase2 + 113 prompt injection)**
 
 ### Resumen General
 
-Se realizó una auditoría OWASP Top 10 completa con dos oleadas de correcciones:
+Se implementaron 5 correcciones de seguridad derivadas de la auditoría NIST AI RMF + OWASP Top 10, más 3 bugs corregidos durante la implementación:
 
-**Oleada 1 (Fase 2)** — 5 correcciones sobre el agente LangGraph, frontend y Redis:
-1. **Control por rol en endpoints del agente** — `require_role("admin", "manager")`
-2. **Protección de rutas por rol en frontend** — AuthGuard con `ADMIN_ROUTES`/`STAFF_ROUTES`
-3. **Redis authentication** — `--requirepass` condicional + propagación
-4. **Tests de seguridad reescritos y habilitados** — 24 tests (TestClient, sin sudo)
-5. **`test_jwt_no_fallback.py` ampliado** — Verifica `require_role()` existe
+**Gap 1 — Validación de nombre de archivo RFP:**
+- `validate_upload_filename()` en `guardrail_middleware.py`
+- Extension allowlist: `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, `.jpg`, `.png`
+- Detección de path traversal: regex `(?:\.\.[/\\]|~/|\\0)`
+- Límite de 255 caracteres, rechazo de caracteres de control
+- Jailbreak/PHI/extraction detection con normalización underscores→espacios
+- 18 tests en `TestValidateUploadFilename`
 
-**Oleada 2 (Revisión Extendida)** — 6 correcciones adicionales tras escaneo de todos los servicios:
-6. **RFP endpoints** — `Depends(get_current_user)` en 6 endpoints previamente abiertos
-7. **Knowledge API** — `Depends(get_current_user)` en `/knowledge/query`
-8. **RAG API** — `Depends(get_current_user)` en 3 endpoints (query, health, setup)
-9. **Incidents API** — Nuevo módulo `auth.py` + `Depends(get_current_user_id)` en 9 endpoints + CORS whitelist
-10. **Tasks route** — `Depends(get_current_user)` en `/tasks/{task_id}`
-11. **Flower + Frontend** — `REDIS_PASSWORD` en Flower + roles consistentes en AuthGuard
+**Gap 2 — Rate limiting thread-safe + default-deny:**
+- `threading.Lock()` en todas las operaciones TinyDB
+- Default-deny: endpoints no configurados retornan `False`
+- Validación de configuración: `_validate_config_value()` rechaza cero/negativos
+- Protección contra user ID vacío: `None`/`""` → denegado
+- 9 tests en `TestCheckEndpointRateLimit`
 
-### Documentos Modificados/Generados
+**Gap 3 — MCP approval con persistencia TinyDB:**
+- Tabla `mcp_approvals` con `_save_to_db()` / `_load_from_db()`
+- Caché en memoria `_approval_store` cargada al inicio
+- Fallback graceful a solo-memoria si TinyDB no disponible
+- 12 tests en `TestRequireWriteApproval`
 
-| Documento | Cambio |
-|-----------|--------|
-| [`secure-ai-applications.md`](../secure-ai-applications.md) | Añadidas correcciones 4.12-4.20, tests actualizados (492), tablas A01/A05/A07 actualizadas |
-| [`services/incidents-api/auth.py`](../services/incidents-api/auth.py) | **NUEVO** — Validación JWT ligera para Incidents API |
-| [`services/incidents-api/routes/incidents.py`](../services/incidents-api/routes/incidents.py) | Modificado — `Depends(get_current_user_id)` en 9 endpoints |
-| [`services/incidents-api/main.py`](../services/incidents-api/main.py) | Modificado — CORS de `["*"]` a whitelist |
-| [`services/api/routes/rfp.py`](../services/api/routes/rfp.py) | Modificado — Auth en 6 endpoints |
-| [`services/api/routes/knowledge.py`](../services/api/routes/knowledge.py) | Modificado — Auth + eliminada import duplicado |
-| [`services/api/routes/rag.py`](../services/api/routes/rag.py) | Modificado — Auth en 3 endpoints |
-| [`services/api/routes/tasks.py`](../services/api/routes/tasks.py) | Modificado — Auth en GET /tasks/{task_id} |
-| [`docker-compose.yml`](../docker-compose.yml) | Modificado — `REDIS_PASSWORD` en flower |
-| [`uis/backoffice/components/AuthGuard.tsx`](../uis/backoffice/components/AuthGuard.tsx) | Modificado — `/rfp`, `/telemetry` como STAFF_ROUTES |
-| [`tests/security/conftest.py`](../tests/security/conftest.py) | **NUEVO** — sys.path para importar app FastAPI |
-| [`tests/security/test_agent_auth.py`](../tests/security/test_agent_auth.py) | Reescrito — 8 tests con TestClient |
-| [`tests/security/test_cors.py`](../tests/security/test_cors.py) | Reescrito — 4 tests con TestClient |
-| [`tests/security/test_redis_not_exposed.py`](../tests/security/test_redis_not_exposed.py) | Modificado — eliminado sudo de tests principales |
-| [`tests/security/test_jwt_no_fallback.py`](../tests/security/test_jwt_no_fallback.py) | Modificado — añadido `test_require_role_exists()` |
-| [`tests/security/test_redis_config.py`](../tests/security/test_redis_config.py) | **NUEVO** — Verifica requirepass + propagación |
+**Gap 4 — MCP approval con notificaciones SSE:**
+- `_notify_approval_event()` publica 5 eventos SSE al gestor compartido
+- Eventos: `approval_requested`, `approval_granted`, `approval_rejected`, `approval_expired`, `approval_executed`
 
-### Tests
+**Gap 5 — MCP approval con expiración automática:**
+- `APPROVAL_EXPIRATION_SECONDS` (default 3600s = 1 hora)
+- `_is_expired()`, `cancel_expired_approvals()`, verificación inline en `get_approval_status()`
 
-| Suite | Resultado |
-|-------|-----------|
-| Tests de seguridad (24 tests) | ✅ 24 pass, 1 skip (firewall condicional) |
-| Suite completa root (492 tests) | ✅ 492 pass, 1 skip, 0 failures |
-| API service tests (52 pass relevantes) | ✅ Sin regresiones (3 fallos pre-existentes en telemetry) |
+### Bugs Corregidos Durante Implementación
+
+| Bug | Archivo | Síntoma | Corrección |
+|-----|---------|---------|------------|
+| **Deadlock en `_save_to_db()`** | `approval.py` | Tests colgaban indefinidamente | `_save_to_db()` adquiría `_approval_lock` (threading.Lock no reentrante) pero todos los llamantes ya lo sostenían. Se removió `with _approval_lock` del cuerpo. |
+| **Fixture faltante** | `test_prompt_injection.py` | `test_safe_filename_passes_validate_upload` referenciaba `safe_filename` sin parámetro | Se añadió `@pytest.mark.parametrize("safe_filename", [...])` con 5 nombres legítimos. |
+| **Patrones no matching en filenames con underscore** | `guardrail_middleware.py` | Jailbreak/PHI/extraction no se detectaban en filenames con `_` | Se añadió `normalised_for_patterns = cleaned.replace("_", " ")` antes del pattern matching. |
+
+### Archivos Creados/Modificados en Fase 2
+
+| Archivo | Acción |
+|---------|--------|
+| `services/api/guardrail_middleware.py` | ✅ Creado — middleware de guardrails + validate_upload_filename |
+| `services/api/rate_limit_middleware.py` | ✅ Creado — rate limiting con fail-closed, default-deny, thread-safe |
+| `mcps/approval.py` | ✅ Creado — MCP approval con persistencia, notificaciones, expiración |
+| `tests/security/test_phase2_guards.py` | ✅ Creado — 76 tests para todos los nuevos controles |
+| `services/api/routes/rfp.py` | 🔧 Modificado — import validate_upload_filename en lugar de apply_input_guardrails para filenames |
+| `mcps/tools.py` | 🔧 Modificado — create_incident/update_incident_status llaman require_write_approval |
+| `tests/security/test_prompt_injection.py` | 🔧 Modificado — añadidos 3 tests: safe_filename parametrized, filename injection block, import verification |
+
+### Estado de Tests de Seguridad (Diciembre 2026)
+
+| Suite | Tests | Resultado |
+|-------|-------|-----------|
+| `test_phase2_guards.py` (12 clases) | 76 | ✅ Todos pasan |
+| `test_prompt_injection.py` (113 tests) | 113 | ✅ Todos pasan |
+| **Total seguridad** | **189** | **✅ 189/189 pass** |
+| Tests de seguridad OWASP (7 archivos) | 39 | ✅ 39 pass, 1 skip (firewall condicional) |
+
+### Próximos Pasos (Pendientes)
+
+| Prioridad | Acción | Área |
+|-----------|--------|------|
+| **Alta** | Gestionar BAA/DPA con 4Geeks AI (proveedor LLM) | Govern |
+| **Alta** | Configurar HTTPS (Let's Encrypt + Nginx) | Protect |
+| **Alta** | Backups automatizados de TinyDB y Supabase | Recover |
+| **Media** | DR plan multi-región documentado | Recover |
+| **Media** | Política de retención de traces del agente (TTL 90 días) | Govern |
+| **Baja** | Verificación periódica de restauración de backups | Recover |
+
+---
+
+## Auditoría OWASP Top 10 — Histórico (2026-12-01)
+
+**Estado: ✅ COMPLETADO — 23 vulnerabilidades corregidas en 2 oleadas.**
+
+### Oleada 1 — 5 correcciones iniciales (seguridad agente, frontend, Redis)
+1. Control por rol en endpoints del agente — `require_role("admin", "manager")`
+2. Protección de rutas por rol en frontend — AuthGuard con `ADMIN_ROUTES`/`STAFF_ROUTES`
+3. Redis authentication — `--requirepass` condicional + propagación
+4. Tests de seguridad reescritos y habilitados — TestClient sin sudo
+5. `test_jwt_no_fallback.py` ampliado — verifica `require_role()` existe
+
+### Oleada 2 — 6 correcciones extendidas (todos los servicios)
+6. RFP endpoints — `Depends(get_current_user)` en 6 endpoints
+7. Knowledge API — `Depends(get_current_user)` en `/knowledge/query`
+8. RAG API — `Depends(get_current_user)` en 3 endpoints
+9. Incidents API — Nuevo `auth.py` + JWT en 9 endpoints + CORS whitelist
+10. Tasks route — `Depends(get_current_user)` en `/tasks/{task_id}`
+11. Flower + Frontend — `REDIS_PASSWORD` en Flower + roles consistentes
+
+### Corrección de Import Collision (4.26)
+- Eliminado `tests/security/__init__.py` que shadoweaba el módulo `security`
+- 5 rutas migradas a import absoluto `from services.api.security import ...`
+- Resuelve `ImportError` en 55 tests
+
+### Documentos Generados OWASP
+
+| Documento | Descripción |
+|-----------|-------------|
+| [`secure-ai-applications.md`](../secure-ai-applications.md) | Auditoría OWASP Top 10 completa — 10 categorías × 3 lanes, correcciones 4.1-4.26 |
+| [`docs/security/server-hardening.md`](../docs/security/server-hardening.md) | Documento de endurecimiento del servidor con evidencia reproducible |
 
 ---
 
 ## WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 
-**Estado: ✅ IMPLEMENTADO — 468/468 tests totales (35 WebSocket + 16/16 tests SSE + 16/16 tests RFP = 67 tests PASS (todos pasan))**
+**Estado: ✅ IMPLEMENTADO — 51 tests, todos pasan**
 
-### Componentes Implementados
+### Arquitectura
+- `ChatSessionManager` singleton con sesiones in-memory
+- Streaming en dos fases: Fase 1 (stream RAG) → Fase 2 (agente con memoria/guardrails)
+- `thread_id = session_id` para rehidratación de checkpoint LangGraph
+- Pub/Sub por sesión con `asyncio.Queue`
+- 7 eventos nombrados: `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`
 
-| Componente | Archivo | Descripción |
-|------------|---------|-------------|
-| **Modelos de Chat** | `services/agent/chat/models.py` | `ChatMessage`, `ChatSessionState`, `EventPayload` + builders `make_token_chunk`, `make_generation_completed`, etc. |
-| **Pub/Sub por sesión** | `services/agent/chat/pubsub.py` | `ChatSessionPubSub` — `asyncio.Queue` por suscriptor, `asyncio.Lock`, broadcast O(n) por sesión |
-| **ChatSessionManager** | `services/agent/chat/manager.py` | Singleton que orquesta sesiones, streaming en dos fases, interrupción vía `asyncio.Task.cancel()` |
-| **Streaming RAG** | `services/agent/chat/streaming_rag.py` | Wrapper streaming que llama a OpenAI con `stream=True`, timeout 30s, contexto RAG + memory_facts |
-| **WebSocket Endpoint** | `services/api/routes/chat_ws.py` | `GET /ws/chat` con JWT via `?token=`, validación DB + `int(sub)`, `stop_generation_only()` sin mensaje espurio, `close_session` automático al desconectar |
-| **WebSocket Client** | `uis/backoffice/lib/wsClient.ts` | `WSClient` con backoff exponencial (1s→...→30s), `useWsChat` React hook |
-| **Compliance Chat UI** | `uis/backoffice/app/compliance/page.tsx` | Página con token streaming en vivo, interrupt automático, badge "⏹ Interrumpido", reconexión |
-| **Seed test user** | `scripts/seed_test_user.py` | Crea `test@healthcore.local` / `test1234` / admin |
-| **Tests** | `tests/pipelines/test_chat_websocket.py` | 35 tests: wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2) |
+### Límite Conocido
+Sesiones in-memory — se pierden al reiniciar el servidor.
 
-### Detalles Técnicos Clave
-
-- **Streaming en dos fases**: Fase 1 — `retrieve()` + `stream_generate_answer()` (OpenAI `stream=True`, timeout 30s) emite tokens uno por uno vía pub/sub. Fase 2 — `agent_graph.ainvoke()` para memoria (auto-evaluación, propuestas) y guardrails, sin re-emitir respuesta. La respuesta del stream se preserva en el historial; el grafo no sobreescribe.
-- **Thread ID**: Se usa el `session_id` como `thread_id` de LangGraph, permitiendo rehidratación del checkpoint al reconectar.
-- **Interrupción**: `asyncio.Event` señaliza cancelación → `_cancel_generation()` (helper compartido) → `asyncio.Task.cancel()` fuerza `CancelledError` → contenido parcial preservado. Dos modos: `handle_interrupt()` (con redirección) y `stop_generation_only()` (solo detener, sin mensaje espurio).
-- **Stop sin redirección**: El método `stop_generation_only()` detiene la generación sin añadir mensajes al historial ni arrancar nuevo turno. Reemplaza el anterior hack de `"[continuar]"`.
-- **Autenticación JWT**: `_verify_token()` valida firma + expiración + usuario en DB (`User.id` comparado como `int`). Degradación controlada si DB no está disponible. Sin fallback hardcodeado.
-- **Limpieza de sesiones**: Al desconectar el último WebSocket de una sesión, se llama a `close_session()` para liberar estructuras asyncio (memory leak evitado).
-- **Memory facts en streaming**: `get_all_facts()` de `services.agent.memory.store` enriquece el streaming con hechos recordados del usuario.
-- **Reconexión**: Mismo `session_id` → `get_or_create_session` retorna misma instancia → `session_snapshot` con historial completo.
-- **Pub/Sub**: `ChatSessionPubSub` por sesión con colas independientes por WebSocket. 7 eventos nombrados: `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `user_message`, `interrupt_requested`, `error`.
-- **Protocolo**: Todos los mensajes son JSON `{"event": "...", "data": {...}}`. Cliente envía `user_message` e `interrupt_requested`. Servidor envía `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `error`.
-- **Límite conocido**: `ChatSessionManager` es in-memory — las sesiones se pierden al reiniciar el servidor.
-
-### Tests
-
-- `TestWireFormat` (7): payloads de eventos y serialización
-- `TestChatSessionState` (7): creación, add_message, snapshot, orden
-- `TestChatSessionPubSub` (5): publish, múltiples suscriptores, unsubscribe, empty hub, subscriber count
-- `TestChatSessionManager` (4): create/get, subscribe/unsubscribe, snapshot, close
-- `TestInterrupt` (3): status change, partial content preservation, new turn
-- `TestReconnection` (2): session restore, snapshot with history
-- `TestWebSocketAuth` (3): empty token, invalid token, valid JWT
-- `TestUserMessageFlow` (2): add to history, interrupt with new input
-- `TestSingleton` (2): same instance, reset between tests
+### Documentos NIST Relacionados
+- [`nist-security-practices.md`](../nist-security-practices.md) — Informe NIST AI RMF completo con controles, brechas, y resultados de tests
+- `tests/security/test_phase2_guards.py` — 76 tests para fase 2 de seguridad
+- `tests/security/test_prompt_injection.py` — 113 tests de prompt injection
 
 **Suite completa: 468 tests, 0 fallos**
 
