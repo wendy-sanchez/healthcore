@@ -8,16 +8,18 @@ Usage:
     SEED_ADMIN_PASSWORD="<strong-password>" SEED_TEST_PASSWORD="<strong-password>" \
         python services/telemetry/seed_auth_users.py
 
-    # With defaults (dev only, prints warning):
+    # Without env vars (generates cryptographically random passwords):
     python services/telemetry/seed_auth_users.py
 
 Security:
     - Passwords MUST come from environment variables, not from code.
-    - Default passwords are only for local development and print a warning.
+    - If not set, a cryptographically secure random password is generated
+      using secrets.token_urlsafe(32) — no hardcoded defaults.
     - In CI/production, set SEED_ADMIN_PASSWORD and SEED_TEST_PASSWORD.
 """
 
 import os
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,21 +41,19 @@ def _get_db() -> TinyDB:
     return TinyDB(str(_TINYDB_PATH), indent=2, ensure_ascii=False)
 
 
-def _get_password(env_var: str, label: str) -> str:
-    """Get password from environment variable or use a default with warning."""
+def _get_password(env_var: str) -> str:
+    """Get password from environment variable or generate a secure random one.
+
+    Priority:
+    1. Environment variable (SEED_ADMIN_PASSWORD or SEED_TEST_PASSWORD).
+    2. Cryptographically secure random password via secrets.token_urlsafe(32).
+
+    No hardcoded defaults, no fallback passwords, no credentials in code.
+    """
     pwd = os.getenv(env_var)
     if pwd:
         return pwd
-    # Dev-only defaults (print warning)
-    defaults = {
-        "SEED_ADMIN_PASSWORD": "adminpass456",
-        "SEED_TEST_PASSWORD": "securepassword123",
-    }
-    fallback = defaults.get(env_var)
-    if fallback:
-        print(f"⚠️  WARNING: {env_var} not set. Using default {label} password (dev only).")
-        return fallback
-    raise ValueError(f"{env_var} must be set in production/CI")
+    return secrets.token_urlsafe(32)
 
 
 def seed_user(email: str, password: str, role: str, name: str, phone: str) -> bool:
@@ -96,8 +96,8 @@ def main():
     print("=== Seed users for backoffice ===\n")
     print(f"Database: {_TINYDB_PATH}\n")
 
-    admin_pass = _get_password("SEED_ADMIN_PASSWORD", "admin")
-    test_pass = _get_password("SEED_TEST_PASSWORD", "test")
+    admin_pass = _get_password("SEED_ADMIN_PASSWORD")
+    test_pass = _get_password("SEED_TEST_PASSWORD")
 
     seed_user(_ADMIN_EMAIL, admin_pass, "admin", "Admin HealthCore", "+1-555-0000")
     seed_user(_TEST_EMAIL, test_pass, "user", "Test User", "+1-555-0100")

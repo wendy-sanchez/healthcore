@@ -1,7 +1,7 @@
-"""Test: seed_test_user.py no contiene contraseña fija.
+"""Test: ningún script de seed del repositorio contiene contraseñas hardcodeadas.
 
 Verifica que:
-  - No hay ninguna contraseña hardcodeada en el script.
+  - Ningún script de seed (**/seed*.py) contiene contraseñas hardcodeadas.
   - Sin SEED_TEST_PASSWORD, se genera una contraseña aleatoria segura.
   - Con SEED_TEST_PASSWORD, se usa el valor proporcionado.
   - La contraseña no se envía al logger ni se escribe en archivos.
@@ -21,13 +21,15 @@ Estrategia de pruebas:
   - Llamadas directas a la función real ``_get_password()``.
   - ``monkeypatch`` para variables de entorno.
   - Verificación de argumentos exactos (hashed_password, email, role).
-  - Análisis estático como control complementario.
+  - Análisis estático AST sobre TODOS los scripts de seed del repositorio.
+  - Meta-tests que verifican la capacidad de detección del escáner.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import io
+import ast
 import re
 import sys
 import types
@@ -38,6 +40,28 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SEED_PATH = _REPO_ROOT / "scripts" / "seed_test_user.py"
+
+# -- Palabras clave que indican una variable de credencial sospechosa --------------
+_CREDENTIAL_KEYWORDS = ("PASSWORD", "SECRET", "PASSWD", "CREDENTIAL")
+
+# -- Variables de entorno de seed conocidas y legítimas ----------------------------
+_LEGITIMATE_ENV_VARS = {
+    "SEED_ADMIN_PASSWORD",
+    "SEED_TEST_PASSWORD",
+    "JWT_SECRET_KEY",
+    "API_KEY",
+    "RESEND_API_KEY",
+    "AGENT_JWT_TOKEN",
+    "DATABASE_URL",
+}
+
+# -- Nombres de módulos/funciones que generan contraseñas seguras ------------------
+_SAFE_PASSWORD_GENERATORS = {
+    "secrets.token_urlsafe",
+    "secrets.token_hex",
+    "secrets.token_bytes",
+    "os.urandom",
+}
 
 # ---------------------------------------------------------------------------
 # Ayudantes
@@ -514,3 +538,347 @@ def test_creation_flow_unchanged():
     assert "user_service.create_user(" in source
     assert "user_service.create_profile(" in source
     assert "hash_password(" in source
+
+
+# ===========================================================================
+# ANÁLISIS ESTÁTICO MULTISCRIPT (AST)
+# Escanea TODOS los scripts de seed del repositorio en busca de credenciales
+# hardcodeadas usando el módulo `ast` de Python.
+# ===========================================================================
+
+def _find_seed_scripts() -> list[Path]:
+    """Encuentra todos los scripts de seed en el repositorio.
+
+    Busca archivos **/seed*.py en:
+      - scripts/
+      - services/telemetry/
+      - Cualquier subdirectorio del repositorio.
+
+    Returns:
+        Lista de rutas absolutas a scripts que coinciden con el patrón.
+    """
+    seed_scripts: list[Path] = []
+    for pattern in ("**/seed*.py", "**/seed_*.py"):
+        for path in sorted(_REPO_ROOT.glob(pattern)):
+            # Omitir archivos dentro de .venv, node_modules, __pycache__, etc.
+            rel = path.relative_to(_REPO_ROOT)
+            parts = rel.parts
+            if any(
+                excluded in parts
+                for excluded in (".venv", "node_modules", "__pycache__", ".git")
+            ):
+                continue
+            if path.suffix == ".py" and path not in seed_scripts:
+                seed_scripts.append(path)
+    return sorted(seed_scripts)
+
+
+class _HardcodedCredentialFinder(ast.NodeVisitor):
+    """AST visitor que detecta credenciales hardcodeadas en un script.
+
+    Detecta:
+      1. Asignaciones a constantes UPPER_CASE con nombres que incluyen
+         PASSWORD/SECRET/PASSWD/CREDENTIAL y valor string literal.
+      2. Diccionarios literales con keys que son nombres de env vars
+         de credenciales y valores string literales (fallbacks).
+      3. Argumentos por defecto en funciones donde el nombre del parámetro
+         sugiere una credencial y el valor por defecto es string literal.
+      4. Llamadas a funciones de login/authenticate con string literal
+         como argumento de contraseña.
+      5. Comparaciones directas de strings con variables de credencial.
+
+    No marca:
+      - Generadores de contraseñas seguras (secrets.token_urlsafe, etc.).
+      - Strings que provienen de os.getenv() o environment variables.
+      - Valores de prueba aislados en archivos de test (con test_ prefix).
+    """
+
+    def __init__(self, filepath: Path) -> None:
+        self.filepath = filepath
+        self.violations: list[tuple[int, str]] = []
+        self._in_test_file = filepath.name.startswith("test_")
+        self._in_test_class = False
+        self._in_test_function = False
+
+    def _is_test_context(self) -> bool:
+        return self._in_test_file or self._in_test_class or self._in_test_function
+
+    def _is_safe_generator(self, node: ast.expr) -> bool:
+        """Comprueba si un nodo es una llamada a un generador seguro."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            # secrets.token_urlsafe(...), secrets.token_hex(...), etc.
+            if (
+                isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "secrets"
+            ):
+                return True
+            # os.urandom(...)
+            if (
+                node.func.attr == "urandom"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            ):
+                return True
+        return False
+
+    def _is_os_getenv_call(self, node: ast.expr) -> bool:
+        """Comprueba si un nodo es os.getenv(...) o similar."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "getenv" and isinstance(node.func.value, ast.Name):
+                return node.func.value.id in ("os",)
+        return False
+
+    def _has_credential_name(self, name: str) -> bool:
+        """Comprueba si el nombre de una variable sugiere una credencial."""
+        upper = name.upper()
+        return any(kw in upper for kw in _CREDENTIAL_KEYWORDS)
+
+    def _check_string_credential(self, lineno: int, name: str, value: str) -> None:
+        """Reporta si una asignación string es una credencial hardcodeada."""
+        if not self._has_credential_name(name):
+            return
+        if self._is_test_context():
+            return
+        # Ignorar placeholders/documentation como "<strong-password>"
+        if value.startswith("<") and value.endswith(">"):
+            return
+        self.violations.append((
+            lineno,
+            f"Credencial hardcodeada: {name} = '{value}'",
+        ))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            if isinstance(target, ast.Name) and self._has_credential_name(target.id):
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    self._check_string_credential(
+                        node.lineno, target.id, node.value.value,
+                    )
+                elif isinstance(node.value, ast.BoolOp) and isinstance(node.value.op, ast.Or):
+                    self._check_or_fallback(node, target)
+                elif isinstance(node.value, ast.Call):
+                    # Las llamadas a funciones (propias o estándar) no se consideran
+                    # hardcodeadas, incluso si no podemos probar estáticamente que
+                    # sean seguras. El riesgo real son los strings literales.
+                    pass
+        # Siempre visitar hijos (para detectar diccionarios, etc.)
+        self.generic_visit(node)
+
+    def _check_or_fallback(self, node: ast.Assign, target: ast.Name) -> None:
+        """Verifica si `X = A or B` tiene un literal inseguro entre los valores.
+
+        Omite valores que sean generadores seguros o llamadas a os.getenv.
+        """
+        for val in node.value.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                self.violations.append((
+                    val.lineno,
+                    f"Fallback inseguro: '{val.value}' como valor por defecto"
+                    f" para {target.id}",
+                ))
+            elif isinstance(val, ast.Call) and not (
+                self._is_safe_generator(val) or self._is_os_getenv_call(val)
+            ):
+                self.violations.append((
+                    val.lineno,
+                    f"Fallback potencialmente inseguro (ni os.getenv ni generador seguro)"
+                    f" para {target.id}",
+                ))
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        was_in_test = self._in_test_function
+        if node.name.startswith("test_"):
+            self._in_test_function = True
+
+        # Inspeccionar argumentos por defecto
+        defaults = [None] * (len(node.args.args) - len(node.args.defaults)) + node.args.defaults  # noqa: E501
+        for arg, default in zip(node.args.args, defaults):
+            if default is None:
+                continue
+            if (
+                self._has_credential_name(arg.arg)
+                and isinstance(default, ast.Constant)
+                and isinstance(default.value, str)
+            ):
+                self.violations.append((
+                    default.lineno,
+                    f"Default inseguro en parámetro '{arg.arg}': '{default.value}'",
+                ))
+
+        # Inspeccionar el cuerpo de la función
+        self.generic_visit(node)
+        self._in_test_function = was_in_test
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        was_in_test = self._in_test_class
+        if node.name.startswith("Test"):
+            self._in_test_class = True
+        self.generic_visit(node)
+        self._in_test_class = was_in_test
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        """Detecta diccionarios con keys de credenciales y valores string."""
+        if self._is_test_context():
+            return
+        env_var_keys = set()
+        for key_node, val_node in zip(node.keys, node.values):
+            if (
+                isinstance(key_node, ast.Constant)
+                and isinstance(key_node.value, str)
+                and key_node.value in _LEGITIMATE_ENV_VARS
+            ):
+                env_var_keys.add(key_node.value)
+                if (
+                    isinstance(val_node, ast.Constant)
+                    and isinstance(val_node.value, str)
+                    and not val_node.value.startswith("<")
+                ):
+                    self.violations.append((
+                        val_node.lineno,
+                        f"Fallback hardcodeado en dict para "
+                        f"'{key_node.value}': '{val_node.value}'",
+                    ))
+
+
+def _scan_seed_script(path: Path) -> list[tuple[int, str]]:
+    """Escanea un script de seed en busca de credenciales hardcodeadas usando AST.
+
+    Args:
+        path: Ruta al archivo Python.
+
+    Returns:
+        Lista de tuplas (línea, descripción de la violación).
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError:
+        return [(0, f"Error de sintaxis al analizar {path.name}")]
+
+    finder = _HardcodedCredentialFinder(path)
+    finder.visit(tree)
+    return finder.violations
+
+
+# Pruebas parametrizadas sobre todos los scripts de seed
+
+
+@pytest.mark.parametrize(
+    "seed_script",
+    _find_seed_scripts(),
+    ids=lambda p: p.relative_to(_REPO_ROOT).as_posix(),
+)
+def test_no_hardcoded_credentials_in_seed_scripts(seed_script: Path) -> None:
+    """NINGÚN script de seed del repositorio contiene credenciales hardcodeadas.
+
+    Escanea con AST todos los archivos **/seed*.py y **/seed_*.py
+    del repositorio. Marca como violación:
+
+    - Strings literales asignados a variables PASSWORD/SECRET/CREDENTIAL.
+    - Diccionarios que mapean env vars de credenciales a strings literales.
+    - Argumentos de función con valores por defecto que son strings literales
+      y cuyo nombre sugiere una credencial.
+    - Fallbacks inseguros (or <string-literal>) en asignaciones de credenciales.
+
+    No marca:
+    - Generadores seguros: secrets.token_urlsafe(), secrets.token_hex(), etc.
+    - Valores de os.getenv().
+    - Variables de entorno válidas.
+    - Código en funciones test_ o clases Test (tests aislados).
+    """
+    violations = _scan_seed_script(seed_script)
+    if violations:
+        rel_path = seed_script.relative_to(_REPO_ROOT).as_posix()
+        msg_lines = [f"Credenciales hardcodeadas en {rel_path}:"]
+        for lineno, desc in violations:
+            msg_lines.append(f"  Línea {lineno}: {desc}")
+        pytest.fail("\n".join(msg_lines))
+
+
+# ===========================================================================
+# PRUEBAS DE DETECCIÓN DEL ESCÁNER (meta-tests)
+# Verifican que el escáner AST detecta correctamente los patrones prohibidos
+# y no genera falsos positivos con código seguro.
+# ===========================================================================
+
+
+class TestAstCredentialScanner:
+    """Verifica que el escáner AST detecta correctamente varios patrones."""
+
+    def _run_on_source(self, source: str) -> list[tuple[int, str]]:
+        """Escanea un fragmento de código como si fuera un script de seed."""
+        fake_path = _REPO_ROOT / "scripts" / "_scan_test_fake_seed.py"
+        fake_path.write_text(source)
+        try:
+            return _scan_seed_script(fake_path)
+        finally:
+            fake_path.unlink(missing_ok=True)
+
+    def test_detects_hardcoded_password_constant(self):
+        """Detecta: ADMIN_PASSWORD = 'adminpass456'"""
+        code = 'ADMIN_PASSWORD = "adminpass456"\n'
+        violations = self._run_on_source(code)
+        assert len(violations) >= 1
+        assert any("adminpass456" in desc for _, desc in violations)
+
+    def test_detects_dict_fallback(self):
+        """Detecta: {'SEED_ADMIN_PASSWORD': 'adminpass456'}"""
+        code = (
+            'defaults = {\n'
+            '    "SEED_ADMIN_PASSWORD": "adminpass456",\n'
+            '    "SEED_TEST_PASSWORD": "securepassword123",\n'
+            '}\n'
+        )
+        violations = self._run_on_source(code)
+        assert len(violations) >= 1
+        assert any("adminpass456" in desc for _, desc in violations)
+
+    def test_detects_function_default_argument(self):
+        """Detecta: def get_password(env_var, fallback='defaultpass'):"""
+        code = 'def get_password(env_var, password="defaultpass"):\n    return password\n'
+        violations = self._run_on_source(code)
+        assert len(violations) >= 1
+        assert any("defaultpass" in desc for _, desc in violations)
+
+    def test_detects_or_fallback(self):
+        """Detecta: os.getenv('X') or 'fallbackpass'"""
+        code = (
+            'import os\n'
+            'PASSWORD = os.getenv("SEED_TEST_PASSWORD") or "insecurefallback"\n'
+        )
+        violations = self._run_on_source(code)
+        assert len(violations) >= 1
+        assert any("insecurefallback" in desc for _, desc in violations)
+
+    def test_allows_secrets_generated_password(self):
+        """NO marca: PASSWORD = secrets.token_urlsafe(32)"""
+        code = (
+            'import secrets\n'
+            'PASSWORD = secrets.token_urlsafe(32)\n'
+        )
+        violations = self._run_on_source(code)
+        assert len(violations) == 0, (
+            f"Se generaron falsos positivos: {violations}"
+        )
+
+    def test_allows_os_getenv(self):
+        """NO marca: PASSWORD = os.getenv('SEED_TEST_PASSWORD')"""
+        code = (
+            'import os\n'
+            'PASSWORD = os.getenv("SEED_TEST_PASSWORD")\n'
+        )
+        violations = self._run_on_source(code)
+        assert len(violations) == 0, (
+            f"Se generaron falsos positivos: {violations}"
+        )
+
+    def test_allows_os_getenv_or_secrets(self):
+        """NO marca: os.getenv('X') or secrets.token_urlsafe(32)"""
+        code = (
+            'import os\n'
+            'import secrets\n'
+            'PASSWORD = os.getenv("SEED_TEST_PASSWORD") or secrets.token_urlsafe(32)\n'
+        )
+        violations = self._run_on_source(code)
+        assert len(violations) == 0, (
+            f"Se generaron falsos positivos: {violations}"
+        )

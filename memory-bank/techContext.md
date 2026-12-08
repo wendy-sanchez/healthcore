@@ -273,7 +273,7 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - **`server_standalone.py`**: FastAPI independiente (puerto 8000) que evita SQLModel 0.0.42 (incompatible con Python 3.14 — `TypeError: issubclass()` en `models.py` L315).
 - **`analysis.py`**: Pipeline de análisis con **pandas** + `read_sql()` sobre **Supabase PostgreSQL**. 5 funciones métricas: `events_per_day()`, `error_rate_by_type()`, `latency_percentiles_by_route()`, `event_type_distribution()`, `auth_failure_rate_by_day()`. Orquestadas por `run_all()` → `GET /telemetry/report`.
 - **`auth_standalone.py`**: Módulo de autenticación autónomo (passlib bcrypt + python-jose JWT + TinyDB). No depende de `services/api/models.py`.
-- **`seed_auth_users.py`**: Script autónomo para crear usuarios en TinyDB (admin@healthcore.com / adminpass456, test@healthcore.com / securepassword123).
+- **`seed_auth_users.py`**: Script autónomo para crear usuarios en TinyDB (admin@healthcore.com, test@healthcore.com). Las contraseñas se obtienen de variables de entorno (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o se generan criptográficamente con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 - **Dependencias**: FastAPI, uvicorn, pandas, python-jose, passlib, bcrypt, TinyDB, supabase (opcional).
 - **Caché**: diccionario en memoria con `time.monotonic()` + TTL 60s para el reporte.
 - **Auth endpoints**: `POST /auth/login` (JWT), `GET /auth/me` (perfil+rol).
@@ -706,8 +706,8 @@ El pipeline de generación y evaluación de borradores usa `asyncio` para parale
 - Tests API incidencias: cd services/incidents-api && uv run pytest
 - Website dev: cd uis/website && npm run dev
 - Login test admin: admin@healthcore.com / Admin123! (creado vía API)
-- Login telemetry admin: admin@healthcore.com / adminpass456 (seed en TinyDB)
-- Login telemetry test: test@healthcore.com / securepassword123 (seed en TinyDB)
+- Login telemetry admin: admin@healthcore.com (seed en TinyDB, password vía env var o generada con secrets)
+- Login telemetry test: test@healthcore.com (seed en TinyDB, password vía env var o generada con secrets)
 - Servidor standalone telemetry: cd services/telemetry && python server_standalone.py (puerto 8000)
 - Seed usuarios telemetry: cd services/telemetry && python seed_auth_users.py
 - Analysis pipeline test: cd services/telemetry && python -c "from analysis import *; r=run_all(); print({k: len(v) for k,v in r.items()})"
@@ -724,7 +724,7 @@ El pipeline de generación y evaluación de borradores usa `asyncio` para parale
 - **Stack**: bcrypt + python-jose (JWT HS256, 24h expiración) + TinyDB (`data/process/suppliers_db.json`).
 - **CORS**: permitido para todos los orígenes (desarrollo).
 - **No depende de SQLModel ni Supabase**: evita el crash de `models.py` L315 en Python 3.14.
-- **Credenciales semilla**: `admin@healthcore.com` / `adminpass456` (admin), `test@healthcore.com` / `securepassword123` (user).
+- **Credenciales semilla**: `admin@healthcore.com` (admin), `test@healthcore.com` (user). Contraseñas vía env vars (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o generadas con `secrets.token_urlsafe()`.
 - **Bug corregido**: `/auth/me` cambiado de query param a `Header(None)` para leer correctamente `Authorization: Bearer <token>`.
 
 ### Reporting API (`services/reporting/`)

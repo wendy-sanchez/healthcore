@@ -718,7 +718,7 @@
 
 ### Telemetría: Fase 5 — Autenticación funcional para backoffice (2026-10-11)
 - **Problema detectado**: TinyDB sin usuarios (`data/process/suppliers_db.json` en `.gitignore`, nunca ejecutado seed). API principal (`main.py`) no arranca por SQLModel + Python 3.14. Servidor standalone sin auth.
-- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` / `adminpass456` y `test@healthcore.com` / `securepassword123`.
+- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` y `test@healthcore.com` en TinyDB. Las contraseñas se obtienen de variables de entorno o se generan con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 - **Módulo auth standalone**: `services/telemetry/auth_standalone.py` — bcrypt, JWT (jose), consultas TinyDB. Sin dependencia de `services/api/`.
 - **Endpoints en `server_standalone.py`**: `POST /auth/login` (login+JWT), `GET /auth/me` (perfil+rol+telemetry_user_id).
 - **Cadena completa verificada**: Navegador → Next.js proxy → `localhost:8000/auth/*` → 200 OK.
@@ -932,7 +932,7 @@
 - **Evaluación**: 8 queries de prueba en `data/eval/test-queries.json`. KPI: Recall@3 ≥ 80% → **100% (8/8) ✅**, Faithfulness 100%.
 - **Auditoría post-hoc (2026-11-11)**: 3 fallos detectados y corregidos: (1) Recall@3 sin evidencia — se creó `scripts/eval_rag_recall.py` y se documentó resultado en §8.1; (2) 3 documentos con solo 2 chunks — se ajustó CHUNK_MAX_CHARS 500→450 y CHUNK_MIN_CHARS 200→140, ahora todos tienen 3; (3) import incorrecto en page.tsx — corregido a `@/components/RagChat`. 26/26 tests siguen pasando.
 - **Qdrant**: v1.20.0, Docker puerto 6333, colección `healthcore_knowledge`, Cosine, 1024-dim, **12 puntos** (de 9). Usa `query_points()` (NO `search()`).
-- **Auth Standalone (`services/api/auth_standalone.py`)**: Servidor FastAPI ligero (puerto 8000) que provee `POST /auth/login` y `GET /auth/me` usando bcrypt + python-jose + TinyDB. No depende de SQLModel (evita crash Python 3.14). Token JWT 24h. Credenciales: `admin@healthcore.com` / `adminpass456`, `test@healthcore.com` / `securepassword123`.
+- **Auth Standalone (`services/api/auth_standalone.py`)**: Servidor FastAPI ligero (puerto 8000) que provee `POST /auth/login` y `GET /auth/me` usando bcrypt + python-jose + TinyDB. No depende de SQLModel (evita crash Python 3.14). Token JWT 24h. Credenciales: `admin@healthcore.com` (admin), `test@healthcore.com` (user). Contraseñas vía env vars o generadas con `secrets.token_urlsafe()`.
 - **Reporting API (`services/reporting/`)**: API FastAPI independiente (puerto 8001) con 3 endpoints JWT-protegidos para KPI mensuales, consulta de última ejecución y disparo manual del pipeline.
 - **Pipeline de datos (`data/pipelines/`)**: Diseño Prefect 3.8.8 (extract → transform → load) con flows, runner y run_store.
 - **Dashboard Reporting**: Página `uis/backoffice/app/reporting/page.tsx` con tabla de KPIs, protegida por JWT, proxy en next.config.ts.

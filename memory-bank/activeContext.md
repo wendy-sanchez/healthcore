@@ -898,11 +898,11 @@ Pipeline RFP completamente funcional con metadatos persistentes en PostgreSQL, m
 
 ### Telemetría: Fase 5 — Autenticación funcional para backoffice (2026-10-11)
 - **Problema**: No existían usuarios en TinyDB, API principal no arranca (SQLModel + Python 3.14 incompatible), servidor standalone no tenía auth.
-- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` / `adminpass456` (admin) y `test@healthcore.com` / `securepassword123` (user) en TinyDB sin depender de `models.py`.
+- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` (admin) y `test@healthcore.com` (user) en TinyDB sin depender de `models.py`. Las contraseñas se obtienen de `SEED_ADMIN_PASSWORD`/`SEED_TEST_PASSWORD` o se generan con `secrets.token_urlsafe()`.
 - **Módulo auth standalone**: `services/telemetry/auth_standalone.py` — bcrypt, JWT (jose), consultas TinyDB. No depende de `services/api/`.
 - **Endpoints añadidos a `server_standalone.py`**: `POST /auth/login` y `GET /auth/me`. La cadena completa navegador → Next.js proxy → standalone server funciona correctamente.
 - **`JWT_SECRET_KEY`** añadida a `services/api/.env`.
-- **Credenciales**: `admin@healthcore.com` / `adminpass456` (admin), `test@healthcore.com` / `securepassword123` (user).
+- **Credenciales**: `admin@healthcore.com` (admin) y `test@healthcore.com` (user). Las contraseñas se obtienen de variables de entorno (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o se generan criptográficamente con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 
 ### Telemetría: Fase 4 — Dashboard de telemetría en backoffice (2026-10-11)
 - **Nueva página**: `uis/backoffice/app/telemetry/page.tsx` — protegida por AuthGuard.
@@ -1031,7 +1031,7 @@ uv run pytest tests/pipelines/test_rfp_classifier.py tests/pipelines/test_rfp_wo
    - Servidor FastAPI ligero en puerto 8000 que provee exclusivamente `POST /auth/login` y `GET /auth/me` para el backoffice.
    - Usa bcrypt + python-jose + TinyDB (`data/process/suppliers_db.json`).
    - **No depende de SQLModel ni de Supabase** — esto es crítico porque `models.py` (línea 315) crashea en Python 3.14 con `TypeError: issubclass() arg 1 must be a class`.
-   - Credenciales: `admin@healthcore.com` / `adminpass456` (admin), `test@healthcore.com` / `securepassword123` (user).
+   - Credenciales: `admin@healthcore.com` (admin) y `test@healthcore.com` (user). Las contraseñas se obtienen de variables de entorno (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o se generan criptográficamente con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
    - Token JWT expira en 24h (TOKEN_EXPIRE_SECONDS=86400).
    - Bug corregido: `/auth/me` cambiado de query param `authorization: str | None = None` a `authorization: str | None = Header(None)` para leer HTTP header correctamente.
 

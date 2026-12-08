@@ -620,9 +620,9 @@ Se creó `services/telemetry/seed_auth_users.py` — script autónomo que no imp
 
 Usuarios creados:
 
-| Email | Contraseña | Rol |
+| Email | Rol | Contraseña |
 |---|---|---|
-| `test@healthcore.com` | `securepassword123` | user |
+| `test@healthcore.com` | user | Establecida vía `SEED_TEST_PASSWORD` o generada con `secrets.token_urlsafe()` |
 
 #### 2. Módulo de autenticación standalone
 
@@ -680,7 +680,7 @@ Navegador
 ```
 $ curl -s -X POST http://localhost:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@healthcore.com","password":"adminpass456"}'
+  -d '{"email":"admin@healthcore.com","password":"CONTRASENA_ADMIN"}'
 → 200 OK, access_token devuelto
 
 $ curl -s http://localhost:8000/auth/me \
@@ -689,7 +689,7 @@ $ curl -s http://localhost:8000/auth/me \
 
 $ curl -s -X POST http://localhost:3000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@healthcore.com","password":"adminpass456"}'
+  -d '{"email":"admin@healthcore.com","password":"CONTRASENA_ADMIN"}'
 → 200 OK (proxy Next.js → standalone server)
 
 $ curl -s http://localhost:3000/api/auth/me \
