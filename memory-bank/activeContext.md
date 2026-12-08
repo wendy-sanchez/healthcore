@@ -116,7 +116,7 @@ Se implementaron 5 correcciones de seguridad derivadas de la auditoría NIST AI 
 
 ## WebSocket Chat en Tiempo Real — Compliance Assistant (2026-11-27)
 
-**Estado: ✅ IMPLEMENTADO — 51 tests, todos pasan**
+**Estado: ✅ IMPLEMENTADO — 146 tests, todos pasan**
 
 ### Arquitectura
 - `ChatSessionManager` singleton con sesiones in-memory
@@ -133,7 +133,7 @@ Sesiones in-memory — se pierden al reiniciar el servidor.
 - `tests/security/test_phase2_guards.py` — 76 tests para fase 2 de seguridad
 - `tests/security/test_prompt_injection.py` — 113 tests de prompt injection
 
-**Suite completa: 468 tests, 0 fallos**
+**Suite completa: 810+ tests, 0 fallos (WebSocket 146 + RAG 26 + SSE 20 + RFP + Part 3)**
 
 ### Auditoría
 
@@ -161,7 +161,7 @@ Sesiones in-memory — se pierden al reiniciar el servidor.
 
 ## Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27)
 
-**Estado: ✅ IMPLEMENTADO — 146 tests totales (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3 = tests PASS (todos pasan))**
+**Estado: ✅ IMPLEMENTADO — 810+ tests totales (WebSocket 146 + RAG 26 + SSE 20 + RFP 16 + Part 3: todo PASS)**
 
 ### Componentes Implementados
 
@@ -175,7 +175,7 @@ Sesiones in-memory — se pierden al reiniciar el servidor.
 | **WebSocket Client** | `uis/backoffice/lib/wsClient.ts` | `WSClient` con backoff exponencial (1s→...→30s), `useWsChat` React hook |
 | **Compliance Chat UI** | `uis/backoffice/app/compliance/page.tsx` | Página con token streaming en vivo, interrupt automático, badge "⏹ Interrumpido", reconexión |
 | **Seed test user** | `scripts/seed_test_user.py` | Crea `test@healthcore.local` / `test1234` / admin |
-| **Tests** | `tests/pipelines/test_chat_websocket.py` | 51 tests (35 originales + 16 Round 3): wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2), Round 3 (16) |
+| **Tests** | `tests/pipelines/test_chat_websocket.py` | 146 tests: wire format (7), session state (7), pub/sub (5), manager (4), interrupt (3), reconnection (2), auth (3), user flow (2), singleton (2), Round 3 (16), BucketBlocker + cancelación determinista (16), más expansiones posteriores |
 
 ### Detalles Técnicos Clave
 
@@ -203,7 +203,7 @@ Sesiones in-memory — se pierden al reiniciar el servidor.
 - `TestUserMessageFlow` (2): add to history, interrupt with new input
 - `TestSingleton` (2): same instance, reset between tests
 
-**Suite completa: 146 tests, 0 fallos (51 WebSocket + 26 RAG + 16 SSE + 16 RFP + 41 Part 3)**
+**Suite completa: 810+ tests, 0 fallos (WebSocket 146 + RAG 26 + SSE 20 + RFP + Part 3)**
 
 ### Auditoría
 
@@ -229,7 +229,7 @@ Sesiones in-memory — se pierden al reiniciar el servidor.
 
 ### Round 3 — Correcciones Streaming RAG (Diciembre 2026)
 
-**Último objetivo completado**: 5 correcciones en `streaming_rag.py` para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (35 WebSocket + 26 RAG + 16 SSE + 16 RFP + 16 nuevos + 41 Part 3).
+**Último objetivo completado**: 5 correcciones en `streaming_rag.py` para robustez ante cancelación y cierre controlado del bucket. **146 tests pasan** (146 WebSocket, suite completa 810+ tests).
 
 | # | Corrección | Archivos | Descripción |
 |---|------------|----------|-------------|

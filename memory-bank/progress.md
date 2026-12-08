@@ -7,7 +7,7 @@
 **✅ COMPLETADO — 5 gaps de seguridad corregidos + 3 bugs. 189/189 tests de seguridad pasan (76 phase2 + 113 prompt injection).**
 
 **Documentos de seguridad actualizados:**
-- `nist-security-practices.md` — Informe NIST AI RMF completo actualizado con las 5 correcciones, tabla de brechas 6.2.1 con 3 bugs, test counts actualizados (189), Apéndice A renovado
+- `nist-security-practices.md` — Informe NIST AI RMF completo actualizado con las 5 correcciones, tabla de brechas 6.2.1 con 3 bugs, test counts actualizados (189 security; 810/818 totales), Apéndice A renovado
 - `secure-ai-applications.md` — Auditoría OWASP Top 10 completa (10 categorías × 3 lanes, correcciones 4.1-4.26)
 
 **Gap 1 — Validación de nombre de archivo RFP:**
@@ -143,7 +143,7 @@
 5. Incorporación de 16 tests deterministas para cancelación, cierre de recursos y sincronización.
 
 **Tests WebSocket**:
-- `tests/pipelines/test_chat_websocket.py` — La documentación del Round 3 registra 51 tests: 35 originales y 16 adicionales.
+- `tests/pipelines/test_chat_websocket.py` — 146 tests (Round 3 registraba 51: 35 originales + 16 adicionales; posteriormente expandido a 146).
 - Cobertura de serialización, estado de sesión, pub/sub, gestión de sesiones, interrupciones, reconexión, autenticación y cancelación.
 
 **Limitaciones conocidas**:

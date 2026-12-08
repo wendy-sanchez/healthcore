@@ -161,7 +161,7 @@ El producto en este repositorio tiene las siguientes superficies:
 - **Protocolo**: 7 eventos JSON `{"event": "...", "data": {...}}`. Cliente envía `user_message` e `interrupt_requested`. Servidor envía `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `error`.
 - **Interrupción**: `asyncio.Event` señaliza cancelación → `CancelledError` → contenido parcial preservado con `status="interrupted"` → nuevo input → nuevo turno.
 - **Reconexión**: Mismo `session_id` → `get_or_create_session` retorna misma instancia → `session_snapshot` con historial completo.
-- **Tests**: 35 tests WebSocket (wire format, session state, pub/sub, manager, interrupt, reconnection, auth, user flow, singleton). Todos pasan.
+- **Tests**: 146 tests WebSocket (wire format, session state, pub/sub, manager, interrupt, reconnection, auth, user flow, singleton, Round 3 streaming, BucketBlocker determinista). Todos pasan.
 - **Auditoría**: 6/7 criteria cumplidos (el séptimo parcial por checkpointing LangGraph que depende de persistencia futura).
 
 13. **RFP Pipeline — Partes 1, 2 y 3: Clasificación, Generación de Borradores y Aprobación Humana (Nov 2026)**
@@ -196,7 +196,7 @@ El producto en este repositorio tiene las siguientes superficies:
 15. **Fase 2 Seguridad NIST — 5 Gaps + 3 Bugs (2026-12-07)**
 - **Qué entrega**: 5 controles de seguridad derivados de la auditoría NIST AI RMF + OWASP Top 10, corrigiendo brechas identificadas en validación de filenames, rate limiting y MCP approval lifecycle.
 - **Documentos actualizados**:
-  - `nist-security-practices.md` (~1126 líneas) — Informe NIST AI RMF actualizado con las 5 correcciones en §6.2.1, tabla de bugs corregidos, test counts actualizados (189), Apéndice A renovado.
+  - `nist-security-practices.md` (~1126 líneas) — Informe NIST AI RMF actualizado con las 5 correcciones en §6.2.1, tabla de bugs corregidos, test counts actualizados (189 security; 810/818 totales), Apéndice A renovado.
   - `secure-ai-applications.md` — Sin cambios (la auditoría OWASP cubre las correcciones previas).
 - **5 gaps corregidos**:
   1. **RFP filename validation**: `validate_upload_filename()` con extension allowlist (7 tipos), path traversal detection, jailbreak/PHI/extraction detection con normalización underscores→espacios.

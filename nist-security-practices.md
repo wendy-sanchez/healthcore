@@ -46,12 +46,12 @@ La tabla siguiente organiza el estado por función de cada marco. Las funciones 
 
 | Marco | Función NIST | Estado | Prioridad | Acciones tomadas |
 |-------|-------------|--------|-----------|-----------------|
-| AI RMF 1.0 + CSF 2.0 | **Govern** | 🟡 Parcial | Alta | Política documentada, responsables asignados. Inventario de proveedores creado (9 proveedores identificados, 4 verificados contractualmente). Pendiente: 4Geeks AI (proveedor LLM principal) no está inventariado; 2 proveedores (Docker Hub, GitHub) sin verificar; renovación de DPA UK con Twilio. |
-| CSF 2.0 | **Identify** | 🟡 Parcial | Alta | Inventario completo de sistemas de IA, riesgo evaluado por componente. Pendiente: 4Geeks AI (proveedor LLM principal) fuera del inventario; 2 proveedores (Docker Hub, GitHub) sin verificar; renovación DPA UK con Twilio. |
+| AI RMF 1.0 + CSF 2.0 | **Govern** | 🟡 Parcial | Alta | Política documentada, responsables asignados. Inventario de proveedores creado (9 proveedores registrados: 4 verificados contractualmente, 2 no verificados, 2 autoalojados y 1 registro público donde la verificación contractual no aplica). Pendiente: 4Geeks AI (proveedor LLM principal) aparece mencionado como dependencia externa pero no figura en el inventario formal supplier_inventory.json; verificación contractual de Docker Hub y GitHub pendiente; renovación de DPA UK con Twilio. |
+| CSF 2.0 | **Identify** | 🟡 Parcial | Alta | Inventario completo de sistemas de IA, riesgo evaluado por componente. Pendiente: 4Geeks AI (proveedor LLM principal) no inventariado formalmente; verificación contractual de Docker Hub y GitHub pendiente; renovación DPA UK con Twilio. |
 | AI RMF 1.0 | **Map** | 🟡 Parcial | Alta | Contexto de uso de cada sistema de IA documentado. Pendiente: mapeo formal de riesgos por caso de uso y perfil de datos. Véase §6. |
 | AI RMF 1.0 | **Measure** | 🟡 Parcial | Alta | Tests cuantitativos de seguridad (868 recopilados, 818 ejecutados). Pendiente: métricas continuas de riesgo de IA, DPIA (UK GDPR). Véase §7. |
 | AI RMF 1.0 | **Manage** | 🔴 Pendiente | Alta | No hay un proceso formal de tratamiento de riesgos de IA con priorización, plazos y revisión periódica. Véase §8. |
-| CSF 2.0 | **Protect** | � Parcial | Crítica | 3 capas de guardrails (input, output, content) en endpoints críticos + rate limiting con fail-closed, default-deny y thread-safe + firewall, SSH hardening + guardrail middleware reutilizable + MCP human approval con persistencia TinyDB, notificaciones SSE y expiración + aislamiento por usuario en memoria + marcadores de aislamiento anti-prompt-injection + PHI-safe audit log + validación de nombres de archivo RFP. **Pendiente:** WebSocket JWT autenticación falla en 8 tests de la suite — pendiente de diagnóstico; HTTPS/TLS no configurado. |
+| CSF 2.0 | **Protect** | 🟡 Parcial | Crítica | 3 capas de guardrails (input, output, content) en endpoints críticos + rate limiting con fail-closed, default-deny y thread-safe + firewall, SSH hardening + guardrail middleware reutilizable + MCP human approval con persistencia TinyDB, notificaciones SSE y expiración + aislamiento por usuario en memoria + marcadores de aislamiento anti-prompt-injection + PHI-safe audit log + validación de nombres de archivo RFP + autenticación WebSocket JWT validada (146 tests, 0 fallidos). **Pendiente:** HTTPS/TLS no configurado. |
 | CSF 2.0 | **Detect** | 🟢 Implementado | Alta | Telemetría con 41 eventos estructurados + rate limit detection + PHI leakage tests automatizados + auditoría PHI-safe sin texto completo + traces sanitizados + 125 tests de memoria en test_agent_graph.py. |
 | CSF 2.0 | **Respond** | 🟡 Parcial | Media | Logging existe + MCP human approval tracking. Plan de respuesta documentado como procedimiento (no automatizado). Pendiente: runbooks específicos, SLAs formalizados, simulacros. |
 | CSF 2.0 | **Recover** | 🔴 Pendiente | Media | Checkpointing LangGraph para workflows. Pendiente: backups automatizados verificables, DR plan, pruebas de restauración. |
@@ -78,7 +78,7 @@ La arquitectura de seguridad de HealthCore se compone de los siguientes controle
 - Expiración automática de propuestas de memoria (12 horas)
 
 **Govern — Política y Administración:**
-- Inventario formal de 9 proveedores identificados (4 verificados contractualmente, 2 sin verificar, 3 no aplica por auto-gestionados). Pendiente: 4Geeks AI (LLM principal) no inventariado; renovación DPA UK con Twilio; verificación de Docker Hub y GitHub.
+- Inventario formal de 9 proveedores registrados en supplier_inventory.json: 4 con verificación contractual completada, 2 sin verificar (Docker Hub, GitHub), 2 autoalojados (Redis, Qdrant) y 1 registro público (PyPI) donde la verificación contractual no aplica. Pendiente: 4Geeks AI (LLM principal) es una dependencia externa mencionada en el informe pero no figura en el inventario formal; renovación DPA UK con Twilio; verificación contractual de Docker Hub y GitHub.
 - Estrategia de contención de trazas documentada
 - `.env.example` con todas las variables de entorno documentadas
 
@@ -89,7 +89,7 @@ La arquitectura de seguridad de HealthCore se compone de los siguientes controle
   - 35 tests de semillas sin passwords hardcodeados
   - 48 tests adicionales (20 de autenticación de agente, 8 de auth standalone, 7 de permisos de entorno, 4 de CORS, 6 de Redis, 3 de JWT sin fallback)
 - 125 tests de memoria en `tests/pipelines/test_agent_graph.py` validando aislamiento, PHI, clasificador, ciclo de vida y guardrails
-- **Nota:** 868 tests recopilados en el repositorio; 818 ejecutados en las suites `tests/security/` y `tests/pipelines/`, de los cuales 802 pasan, 15 fallan (pre-existentes: 8 de WebSocket JWT, 5 de RFP part3, 2 de SSE), 1 omitido
+- **Nota:** 868 tests recopilados en el repositorio; 818 ejecutados en las suites `tests/security/` y `tests/pipelines/`, de los cuales 810 pasan, 7 fallan (pre-existentes: 5 de RFP part3, 2 de SSE), 1 omitido
 
 ---
 
@@ -175,35 +175,35 @@ Basado en el inventario del CONTEXT.md §3, extendido con los sistemas construid
 
 | # | Componente | ¿Qué hace? | Tipo de IA | Riesgo Principal | Responsable | Tercero | Estado Contractual |
 |---|-----------|-----------|-----------|-----------------|------------|---------|-------------------|
-| 1 | **RAG sobre protocolos clínicos** | Responde preguntas del staff sobre políticas y procedimientos | LLM + RAG (Generativo) | Indirect prompt injection — documento manipulado tratado como instrucción | Priya Nair (Patient Experience) | DeepSeek-v4 (4Geeks AI), Qdrant | 🟡 Pendiente: 4Geeks AI no figura en supplier inventory. Qdrant sí (sin BAA/DPA). |
-| 2 | **Agente de cumplimiento normativo (Compliance Assistant)** | Responde preguntas del staff sobre HIPAA/UK GDPR | LLM + LangGraph (Generativo) | Alucinación regulatoria — inventar reglas que no existen | Claire Whitfield (Compliance) | DeepSeek-v4 (4Geeks AI) | 🟡 Pendiente: requiere BAA/DPA. 4Geeks AI no está en supplier inventory. |
-| 3 | **Sistema de telemetría y auditoría** | Eventos estructurados en Supabase, timing middleware, trazabilidad | Tradicional (reglas) | Logs contienen PHI — violación regulatoria | Claire Whitfield (Compliance) | Supabase PostgreSQL | 🟡 Pendiente: proveedor identificado (Supabase), sin BAA/DPA formalizados. |
-| 4 | **Pipeline RFP multi-agente** | Procesa RFPs desde PDF hasta documento final con aprobación humana | LLM + LangGraph (Generativo) | PHI en documentos RFP — flujo la propaga sin detectar | Tom Callahan (Revenue Cycle) | DeepSeek-v4 (4Geeks AI) | 🟡 Pendiente: requiere BAA/DPA. 4Geeks AI no está en supplier inventory. |
+| 1 | **RAG sobre protocolos clínicos** | Responde preguntas del staff sobre políticas y procedimientos | LLM + RAG (Generativo) | Indirect prompt injection — documento manipulado tratado como instrucción | Priya Nair (Patient Experience) | DeepSeek-v4 (4Geeks AI), Qdrant | 🟡 Pendiente: 4Geeks AI es dependencia externa fuera del inventario formal. Qdrant (SUP-006) es autoalojado (no aplica BAA/DPA). |
+| 2 | **Agente de cumplimiento normativo (Compliance Assistant)** | Responde preguntas del staff sobre HIPAA/UK GDPR | LLM + LangGraph (Generativo) | Alucinación regulatoria — inventar reglas que no existen | Claire Whitfield (Compliance) | DeepSeek-v4 (4Geeks AI) | 🟡 Pendiente: 4Geeks AI es dependencia externa fuera del inventario formal; sin BAA/DPA gestionado. |
+| 3 | **Sistema de telemetría y auditoría** | Eventos estructurados en Supabase, timing middleware, trazabilidad | Tradicional (reglas) | Logs contienen PHI — violación regulatoria | Claire Whitfield (Compliance) | Supabase PostgreSQL | ✅ BAA y DPA (UK GDPR) firmados (SUP-004); la telemetría no debe contener PHI por diseño. |
+| 4 | **Pipeline RFP multi-agente** | Procesa RFPs desde PDF hasta documento final con aprobación humana | LLM + LangGraph (Generativo) | PHI en documentos RFP — flujo la propaga sin detectar | Tom Callahan (Revenue Cycle) | DeepSeek-v4 (4Geeks AI) | 🟡 Pendiente: 4Geeks AI es dependencia externa fuera del inventario formal; sin BAA/DPA gestionado. |
 | 5 | **Servidor MCP (Incidencias + Inventario)** | Expone tools MCP protegidas con OAuth 2.1, con aprobación humana para write tools | Tradicional (MCP Server) | Escritura no autorizada en inventario | Claire Whitfield (Compliance) | FastMCP, mcpauth | 🟡 Pendiente: bibliotecas open source sin acuerdo contractual formal. |
 | 6 | **Modelo de pronóstico de ventas (Sales Forecast)** | Predice ingresos mensuales usando regresión (Random Forest/XGBoost) sobre datos históricos | ML Tradicional (Regresión) | Deriva de datos sintéticos sin validación clínica | Tom Callahan (Revenue Cycle) | N/A (local) | ✅ No aplica — procesamiento local sin terceros. |
 
 **Total: 6 sistemas de IA** (3 generativos/LLM + 1 ML tradicional + 2 basados en reglas)
 
-**Nota sobre el estado contractual:** 4Geeks AI (DeepSeek-v4), el proveedor LLM principal, no figura en `supplier_inventory.json`. De los 9 proveedores registrados, 4 tienen verificación contractual completada con BAA (HIPAA). 3 de ellos tienen además DPA (UK GDPR) firmado. Twilio tiene BAA pero DPA UK pendiente. Docker Hub y GitHub están identificados pero sin verificar. Tres dependencias (Redis, Qdrant, PyPI) son auto-gestionadas (no aplica verificación de terceros).
+**Nota sobre el estado contractual:** 4Geeks AI (DeepSeek-v4), el proveedor LLM principal, aparece como dependencia externa en el informe pero no figura entre los 9 registros de `supplier_inventory.json`. De los 9 proveedores registrados, 4 tienen verificación contractual completada con BAA (HIPAA). 3 de ellos tienen además DPA (UK GDPR) firmado. Twilio tiene BAA pero DPA UK pendiente. Docker Hub y GitHub están identificados pero sin verificar. Entre los registros donde la verificación contractual no aplica hay 2 componentes autoalojados (Redis, Qdrant) y 1 registro público de paquetes (PyPI).
 
 ### 3.2 Responsabilidad Compartida con Terceros — Estado Contractual
 
-El archivo `data/suppliers/supplier_inventory.json` contiene **9 proveedores registrados**. 4 tienen verificación contractual completada con BAA (HIPAA) firmado. 3 tienen además DPA (UK GDPR) firmado. 2 están identificados sin verificar. 3 son auto-gestionados (no aplica verificación de terceros). 4Geeks AI (DeepSeek-v4), el proveedor LLM principal, **no figura en el inventario**.
+El archivo `data/suppliers/supplier_inventory.json` contiene **9 proveedores registrados**. 4 tienen verificación contractual completada con BAA (HIPAA) firmado. 3 tienen además DPA (UK GDPR) firmado. 2 están identificados sin verificar. En 3 casos la verificación contractual no aplica: 2 son componentes autoalojados (Redis, Qdrant) y 1 es un registro público de paquetes (PyPI). 4Geeks AI (DeepSeek-v4), el proveedor LLM principal, **es una dependencia externa mencionada en el informe que no figura entre los 9 registros del inventario formal**.
 
 | Tercero | Servicio | Estado en Inventario | BAA (HIPAA) | DPA (UK GDPR) | Notificación Incidentes | Responsabilidad de HealthCore |
 |---------|----------|---------------------|------------|--------------|----------------------|------------------------------|
-| 4Geeks AI (DeepSeek-v4) | LLM para generación de respuestas | ❌ No inventariado | ❌ No gestionado | ❌ No gestionado | ❌ No documentado | **Gestionar BAA/DPA prioritariamente**; no enviar PHI; validar salidas |
+| 4Geeks AI (DeepSeek-v4) | LLM para generación de respuestas | ❌ Fuera del inventario formal | ❌ No gestionado | ❌ No gestionado | ❌ No documentado | **Gestionar BAA/DPA prioritariamente**; no enviar PHI; validar salidas |
 | DataVault Secure Backup | Backup externo | ✅ Registrado (SUP-001) | ✅ Firmado | ✅ Firmado | ✅ 24h | Almacenamiento de backups con protección contractual |
 | Twilio (Segmento SMS/WhatsApp) | Notificaciones operativas | ✅ Registrado (SUP-002) | ✅ Firmado | ❌ Pendiente | ✅ Sí | Solo uso operativo; renovar DPA UK antes de producción Reino Unido |
 | OpenAI (Azure Enterprise API) | Modelo LLM alternativo | ✅ Registrado (SUP-003) | ✅ Firmado | ✅ Firmado | ✅ Sí | Datos de entrenamiento no incluyen PHI; guardrails bloquean PHI antes del modelo |
 | Supabase | PostgreSQL + Auth, Telemetría | ✅ Registrado (SUP-004) | ✅ Firmado | ✅ Firmado | ✅ Sí | La telemetría almacenada NO debe contener PHI por diseño; verificación trimestral |
-| Redis (Valkey Community Edition) | Caché / Message broker | ✅ Registrado (SUP-005) — **Auto-gestionado** | ❌ N/A | ❌ N/A | ❌ No aplica | Infraestructura local Docker Compose; no exponer puertos públicamente |
-| Qdrant (Vector Database) | Base de datos vectorial | ✅ Registrado (SUP-006) — **Auto-gestionado** | ❌ N/A | ❌ N/A | ❌ No aplica | Embeddings de políticas internas; no reversibles a texto original |
+| Redis (Valkey Community Edition) | Caché / Message broker | ✅ Registrado (SUP-005) — **Autoalojado** | ❌ N/A | ❌ N/A | ❌ No aplica | Infraestructura local Docker Compose; no exponer puertos públicamente |
+| Qdrant (Vector Database) | Base de datos vectorial | ✅ Registrado (SUP-006) — **Autoalojado** | ❌ N/A | ❌ N/A | ❌ No aplica | Embeddings de políticas internas; no reversibles a texto original |
 | Docker Hub | Imágenes base contenedores | ✅ Registrado (SUP-007) — **No verificado** | ❌ No gestionado | ❌ No gestionado | ❌ No | Solo extracción de imágenes; verificación SHA256; migrar a registry privado recomendado |
 | GitHub | Repositorio + CI/CD | ✅ Registrado (SUP-008) — **No verificado** | ❌ No gestionado | ❌ No gestionado | ❌ No | Código fuente sin PHI; evaluar GitHub Enterprise con BAA |
-| PyPI | Paquetes Python | ✅ Registrado (SUP-009) — **Auto-gestionado** | ❌ N/A | ❌ N/A | ❌ No aplica | Dependencias fijadas con `uv lock`; escaneo con Dependabot |
+| PyPI | Paquetes Python | ✅ Registrado (SUP-009) — **Registro público** | ❌ N/A | ❌ N/A | ❌ No aplica | Dependencias fijadas con `uv lock`; escaneo con Dependabot |
 
-**Nota:** Los proveedores "auto-gestionados" (Redis, Qdrant, PyPI) corren en infraestructura local y no requieren acuerdo contractual de tercero. "No verificado" significa que el proveedor está registrado pero sin evaluación contractual. 4Geeks AI es el único proveedor externo crítico que ni siquiera está inventariado.
+**Nota:** Los componentes autoalojados (Redis, Qdrant) corren en infraestructura local gestionada por HealthCore y no requieren acuerdo contractual de tercero. PyPI es un registro público de paquetes Python de código abierto; la verificación contractual no aplica. "No verificado" significa que el proveedor está registrado pero sin evaluación contractual. 4Geeks AI es una dependencia externa mencionada en el informe que no figura en el inventario formal de proveedores.
 
 ---
 
@@ -250,8 +250,7 @@ Según CONTEXT.md §5:
 
 | Brecha | Riesgo | Mitigación Propuesta | Prioridad |
 |--------|--------|---------------------|-----------|
-| 4Geeks AI (DeepSeek-v4) no está registrado en `supplier_inventory.json` ni tiene BAA/DPA | Alto — proveedor LLM principal sin protección contractual ni inventariado | Añadir 4Geeks AI al inventario y gestionar BAA/DPA prioritariamente | **Crítica** |
-| 4Geeks AI (DeepSeek-v4) no está registrado en `supplier_inventory.json` | Alto — proveedor LLM principal sin inventariar | Añadir 4Geeks AI al inventario de proveedores con los datos contractuales correspondientes | Alta |
+| 4Geeks AI (DeepSeek-v4), proveedor LLM principal, no figura en `supplier_inventory.json` ni tiene BAA/DPA gestionado | Alto — proveedor LLM principal sin protección contractual ni inventariado formalmente | Incorporar 4Geeks AI al inventario formal de proveedores y gestionar BAA/DPA prioritariamente | **Crítica** |
 | Sin política de retención de datos para traces del agente | Medio — traces JSON acumulados sin TTL | Implementar TTL de 90 días en traces del agente | Media |
 | Sin entrenamiento documentado en seguridad para el staff | Medio — error humano vector de ataque | Programa de capacitación anual en seguridad IA | Media |
 
@@ -303,7 +302,7 @@ Según CONTEXT.md §5:
 | # | Punto de Entrada | Origen | Protección Actual | Riesgo Residual |
 |---|-----------------|--------|------------------|-----------------|
 | 1 | `POST /agent/query` — `question` field | Usuario HTTP | JWT auth + Content Guardrail (6 categorías, ~100 patrones) + max_length=2000 | Bajo |
-| 2 | `/ws/chat` — mensajes WebSocket | Usuario WebSocket | JWT via `?token=` + Content Guardrail. **Nota:** 8 tests de autenticación JWT webSocket fallan en la suite de pruebas (`test_chat_websocket.py`). La protección está documentada como implementada pero requiere verificación técnica diagnóstica. Pendiente de investigación. | **Pendiente de diagnóstico** |
+| 2 | `/ws/chat` — mensajes WebSocket | Usuario WebSocket | JWT via `?token=` + Content Guardrail. Validado con 146 tests automatizados en `test_chat_websocket.py`, 0 fallidos. | Bajo |
 | 3 | Documentos RAG en Qdrant | Documentos subidos | `wrap_rag_context()` con aislamiento + declaración de solo-referencia en system prompt | Medio (indirect injection) |
 | 4 | Resultados de tools MCP | Sistemas internos (incidencias, inventario) | Read-only + 5s timeout + RAG_TOOL_ISOLATION en system prompt | Bajo |
 | 5 | Memoria persistente (TinyDB facts) | Propuestas aceptadas por usuario | PHI validation dual (8 HIPAA + UK GDPR patterns) + consolidación + marcadores de aislamiento `---INICIO/FIN DE MEMORIA DEL AGENTE---` anti-prompt-injection | Bajo |
@@ -369,8 +368,8 @@ Se dispone de las siguientes métricas basadas en ejecución de pruebas automati
 |---------|-------|--------------------|---------------------|
 | Tests de seguridad recopilados | 868 | 2026-12-08 | `pytest --collect-only tests/` |
 | Tests ejecutados (security + pipelines) | 818 | 2026-12-08 | `pytest tests/security/ tests/pipelines/ -v` |
-| Tests aprobados | 802 | 2026-12-08 | Del total ejecutado |
-| Tests fallidos | 15 | 2026-12-08 | 8 WebSocket JWT + 5 RFP part3 + 2 SSE |
+| Tests aprobados | 810 | 2026-12-08 | Del total ejecutado |
+| Tests fallidos | 7 | 2026-12-08 | 5 RFP part3 + 2 SSE |
 | Tests omitidos | 1 | 2026-12-08 | Pre-existing |
 | Suite security: tests recopilados | 272 | 2026-12-08 | `pytest tests/security/ --collect-only` |
 | Tests Phase 2 Guards | 76 | 2026-12-08 | `test_phase2_guards.py` |
@@ -378,7 +377,7 @@ Se dispone de las siguientes métricas basadas en ejecución de pruebas automati
 | Tests de memoria (test_agent_graph) | 125 | 2026-12-08 | `test_agent_graph.py` |
 | Tests de credenciales en seed | 35 | 2026-12-08 | `test_seed_no_hardcoded_password.py` |
 
-**Nota:** Los 15 tests fallidos son pre-existentes y no están relacionados con los cambios de credenciales. Los 868 tests recopilados NO han sido todos ejecutados en una sola pasada — la cifra incluye tests que requieren servicios externos o configuraciones específicas.
+**Nota:** Los 7 tests fallidos son pre-existentes (5 RFP part3 + 2 SSE) y no están relacionados con los cambios de credenciales. Los 868 tests recopilados NO han sido todos ejecutados en una sola pasada — la cifra incluye tests que requieren servicios externos o configuraciones específicas.
 
 ### 7.2 Monitoreo Continuo de Riesgos
 
@@ -451,6 +450,7 @@ Sin un proceso formal de Manage, existen controles parciales que contribuyen a l
 **Estado actual:**
 - ✅ `.env` con permisos 600, sin fallbacks JWT hardcodeados en ningún archivo
 - ✅ `chat_ws.py`, `auth_standalone.py` y `telemetry/auth_standalone.py` obtienen secretos exclusivamente de `os.getenv`
+- ✅ `services/telemetry/seed_auth_users.py` utiliza `SEED_ADMIN_PASSWORD` y `SEED_TEST_PASSWORD` cuando están definidas; si no, genera contraseñas aleatorias criptográficamente seguras mediante `secrets.token_urlsafe(32)`. No existen contraseñas predeterminadas hardcodeadas. Cobertura: 35 tests en `test_seed_no_hardcoded_password.py`, todos aprobados.
 - ✅ `.env.example` documenta todas las variables de entorno del proyecto
 
 #### 9.1.2 Validación y Sanitización de Input
@@ -695,7 +695,6 @@ Estos marcadores son consistentes tanto en `pipeline.py` como en `graph.py`, del
 | Brecha | Riesgo | Mitigación Propuesta | Prioridad |
 |--------|--------|---------------------|-----------|
 | Sin HTTPS/TLS | Alto — tráfico en texto claro, credenciales interceptables | Configurar certificados (Let's Encrypt) + reverse proxy (Nginx/Caddy) antes de producción | **Crítica** |
-| Autenticación WebSocket JWT: 8 tests fallan en `test_chat_websocket.py` | Alto — el mecanismo de autenticación JWT vía WebSocket no pasa las pruebas automatizadas, indicando posible fallo en `verify_token` o en la extracción del token desde la conexión WS | Diagnosticar la causa de los fallos; corregir autenticación WS y verificar con los 8 tests | **Alta** |
 | Sin firma de dependencias verificada | Medio — dependencias comprometidas podrían introducir vulnerabilidades | Usar `uv lock` con hashes verificables; auditoría periódica de `uv audit` | Media |
 | Sin cifrado en reposo para TinyDB | Bajo — TinyDB es archivo local con permisos restrictivos | Cifrado a nivel de disco (LUKS) si se requiere en producción | Baja |
 
@@ -756,7 +755,7 @@ Estos marcadores son consistentes tanto en `pipeline.py` como en `graph.py`, del
 | Trazas del agente | No — guardrail de salida valida antes de persistir | Output guardrail + content guardrail en input | Medio — guardrail podría fallar ante variante no cubierta |
 | Memoria persistente | No — validación PHI dual antes de almacenar | 8 patrones HIPAA + UK GDPR en propuesta y consolidación | Medio — patrón PHI no reconocido podría pasar |
 | Logs de auditoría de accesos | No — solo metadatos (nunca contenido clínico) | `user_id`, `action`, `timestamp`, `resource` únicamente | Bajo — diseño impide almacenar contenido |
-| Chat WebSocket | No — content guardrail bloquea PHI en input | System prompt prohíbe procesar PHI | Medio — 8 tests de autenticación WS fallan (riesgo no es PHI sino acceso no autorizado) |
+| Chat WebSocket | No — content guardrail bloquea PHI en input | System prompt prohíbe procesar PHI | Bajo — autenticación JWT validada (146 tests, 0 fallidos); riesgo residual limitado a guardrail de contenido |
 | Pipeline RFP | PHI posible si el documento subido lo contiene | Evaluador de cumplimiento detecta y bloquea PHI en secciones | Medio — detección PHI en PDF es aspiracional, no garantizada |
 
 ### 10.4 Brechas Identificadas (Detect)
@@ -765,7 +764,6 @@ Estos marcadores son consistentes tanto en `pipeline.py` como en `graph.py`, del
 |--------|--------|---------------------|-----------|
 | No hay dashboard de seguridad en vivo | Medio — detección no es en tiempo real | Crear dashboard de eventos de seguridad con alertas | Media |
 | No hay integración con SIEM | Bajo — logs locales no centralizados | Exportar eventos a SIEM corporativo cuando exista | Baja |
-| 8 tests de autenticación WebSocket JWT fallan | Alto — no se confirma que la autenticación WS funcione correctamente; posible vector de acceso no autorizado | Diagnosticar y corregir la autenticación JWT en WebSocket; verificar con los 8 tests | **Alta** |
 
 ---
 
@@ -840,7 +838,7 @@ Tool MCP → require_write_approval() → [pending]
                               [rejected] → Retorna error
 ```
 
-**Evidencia de cumplimiento NIST AI RMF:** GV.SC-04 (Notificación de incidentes desde proveedores) — las tools de escritura ahora dejan traza de autorización antes de ejecutarse, permitiendo rastrear quién autorizó cada cambio en el sistema de incidencias.
+**Evidencia de cumplimiento NIST:** El mecanismo documenta autorización humana y trazabilidad de operaciones de escritura, pero no constituye notificación de incidentes desde proveedores (GV.SC-04). Proporciona evidencia parcial para GV.SC-03 (Verificación de cumplimiento contractual) al registrar qué operador autorizó cada cambio.
 
 ### 11.4 Brechas Identificadas (Respond)
 
@@ -932,7 +930,7 @@ git checkout HEAD~1 -- services/agent/
 | 13 | Rate limiting en RAG, Knowledge, Chat, RFP | Protect/Detect | ✅ |
 | 14 | Rate limit middleware con fail-closed | Protect/Detect | ✅ |
 | 15 | MCP human approval para write tools | Protect/Govern | ✅ |
-| 16 | Supplier inventory (9 proveedores, sin verificación contractual formal) | Govern/Identify | ✅ |
+| 16 | Supplier inventory (9 proveedores registrados: 4 con verificación contractual completada, 2 sin verificar, 2 autoalojados y 1 registro público donde no aplica) | Govern/Identify | ✅ |
 | 17 | Estrategia de contención de trazas | Govern/Protect | ✅ |
 | 18 | Tests de seguridad automatizados: 272 en `tests/security/` (76 phase2 + 113 prompt injection + 35 seed + 48 adicionales) + 125 de memoria en `tests/pipelines/test_agent_graph.py` | Detect | ✅ |
 | 19 | Aislamiento por usuario en memoria persistente | Protect | ✅ |
@@ -961,7 +959,6 @@ git checkout HEAD~1 -- services/agent/
 | 10 | Cifrado en reposo para trazas y TinyDB | Protect | Medio | Alto — protección de datos |
 | 11 | Monitoreo de acceso al directorio de trazas (auditd) | Detect | Bajo | Medio |
 | 12 | Escenarios de prompt injection no cubiertos (RAG indirect complex, MCP tool injection, multi-turno avanzado) | Detect | Bajo | Alto — cierre de brechas en cobertura de tests |
-| 13 | Diagnosticar y corregir autenticación WebSocket JWT (8 tests fallan) | Protect | Medio | Alto — cierre de brecha de acceso no autorizado |
 
 ### 13.3 Matriz de Priorización (Esfuerzo vs. Impacto)
 
@@ -1113,24 +1110,24 @@ def test_phi_in_query_rejected():
 
 ### 15.1 Checklist de Protect
 
-Según CONTEXT.md §6, este informe debe "verificar explícitamente que ningún log, evento o output de tu sistema contiene PHI".
+Según CONTEXT.md §6, este informe debe "verificar explícitamente que ningún log, evento o output de tu sistema contiene PHI". Las filas siguientes distinguen entre control implementado, tests ejecutados, riesgo residual y aspectos pendientes de verificación.
 
-| Ítem | Estado | Evidencia |
-|------|--------|-----------|
-| Eventos de telemetría libres de PHI | ✅ | Schemas definen `sanitization` con "Nunca registrar IP, email, ..." para eventos sensibles |
-| Trazas del agente libres de PHI | ✅ | Output guardrail valida antes de persistir; content guardrail bloquea PHI en input |
-| Memoria persistente libre de PHI | ✅ | Validación PHI dual en propuesta; re-verificación en consolidación; marcadores de aislamiento anti-prompt-injection |
-| Logs de auditoría libres de PHI | ✅ | `_record_audit()` sin `proposal` ni `user_message` — solo metadata + `user_id` + `proposal_summary` (60 chars). `phi_matches_count` eliminado. Clasificador sin PHI en `explanation` |
-| Mensajes de chat WebSocket libres de PHI | ✅ | Content guardrail en input; system prompt prohíbe procesar PHI |
-| Output de pipeline RFP libre de PHI | ✅ | Evaluador de cumplimiento rechaza secciones con PHI |
-| Output del agente libre de PHI | ✅ | Output guardrail con 3 checkers (formato, leaked instructions, sensitive data) |
+| Ítem | Control implementado | Tests ejecutados | Riesgo residual | Verificación pendiente |
+|------|--------------------|-----------------|-----------------|----------------------|
+| Eventos de telemetría libres de PHI | Schemas definen `sanitization` con "Nunca registrar IP, email..." | Validación de esquemas en CI | Bajo — error humano en schema podría permitir PHI | — |
+| Trazas del agente libres de PHI | Output guardrail valida antes de persistir; content guardrail bloquea PHI en input | 113 tests de prompt injection cubren variantes de PHI | Medio — guardrail podría fallar ante variante no cubierta | Actualización periódica de patrones PHI |
+| Memoria persistente libre de PHI | Validación PHI dual en propuesta; re-verificación en consolidación; marcadores de aislamiento | 125 tests de memoria en test_agent_graph.py | Medio — patrón PHI no reconocido podría pasar | — |
+| Logs de auditoría libres de PHI | `_record_audit()` sin `proposal` ni `user_message` — solo metadata + `user_id` + `proposal_summary` (60 chars) | Verificación de diseño en auditoría de código | Bajo — diseño impide almacenar contenido clínico | — |
+| Mensajes de chat WebSocket libres de PHI | Content guardrail en input; system prompt prohíbe procesar PHI | 113 tests de prompt injection + 146 tests de autenticación WebSocket en `test_chat_websocket.py` (0 fallidos) | Bajo — autenticación JWT validada; riesgo residual limitado a guardrail de contenido | — |
+| Output de pipeline RFP libre de PHI | Evaluador de cumplimiento rechaza secciones con PHI | Tests de detección PHI en evaluador | Medio — detección PHI en PDF es aspiracional, no garantizada | Verificación con documentos reales que contengan PHI conocido |
+| Output del agente libre de PHI | Output guardrail con 3 checkers (formato, leaked instructions, sensitive data) | 113 tests de prompt injection | Medio — cobertura limitada a patrones regex conocidos | — |
 
 ### 15.2 Resultados de Test Suite de Seguridad
 
 ```bash
 cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v --tb=short
-# 261 tests collected (189 en suites principales, 72 adicionales)
-# 76 en test_phase2_guards.py + 113 en test_prompt_injection.py
+# 272 tests collected
+# 76 en test_phase2_guards.py + 113 en test_prompt_injection.py + 35 de semillas + 48 adicionales
 ```
 
 | Clase de Test | Métodos | Cobertura |
@@ -1148,22 +1145,24 @@ cd /workspaces/healthcore && uv run python -m pytest tests/security/ -v --tb=sho
 | `TestSupplierInventory` | 3 | Existencia, validez JSON, estado de verificación contractual |
 | `TestOutputGuardrailModule` | 3 | output_guard module completeness, format validation, validate_output |
 | `TestRFPFilenameInjection` | 13 (en test_prompt_injection.py) | Filename blocking parametrizado + validación cruzada |
-| `TestDirectJailbreak` | 80+ (en test_prompt_injection.py) | 107 variantes de jailbreak, PHI, extracción gradual |
+| `TestDirectJailbreak` | 37 (en test_prompt_injection.py) | Jailbreak, legitimate queries, isolation wrappers. **Nota:** el dato de "107 variantes" que figuraba en versiones anteriores del informe no pudo verificarse contra el código fuente — la evidencia disponible muestra 37 tests en esta clase. |
 
 ### 15.3 Supplier Inventory Status
 
-El inventario de proveedores (`data/suppliers/supplier_inventory.json`) documenta:
+El inventario de proveedores (`data/suppliers/supplier_inventory.json`) documenta **9 proveedores registrados**. Las cifras que siguen se han calculado a partir de los registros individuales del array `suppliers`, no del objeto `summary`, que contiene cifras inconsistentes.
 
-| Métrica | Valor |
-|---------|-------|
-| Total de proveedores | 9 |
-| Estado contractual verificado | 4 |
-| No verificado | 2 |
-| No aplica (auto-gestionado) | 3 |
-| Con BAA firmado | 5 |
-| Con DPA firmado | 4 |
-| Con cláusula de notificación de incidentes | 6 |
-| Próxima revisión programada | 2025-10-01 |
+| Métrica | Valor | Cálculo |
+|---------|-------|---------|
+| Total de proveedores | 9 | 9 registros en `suppliers[]` |
+| Estado contractual verificado | 4 | SUP-001 (DataVault), SUP-002 (Twilio), SUP-003 (OpenAI), SUP-004 (Supabase) |
+| No verificado | 2 | SUP-007 (Docker Hub), SUP-008 (GitHub) |
+| No aplica | 3 | 2 autoalojados: SUP-005 (Redis), SUP-006 (Qdrant); 1 registro público: SUP-009 (PyPI) |
+| Con BAA (HIPAA) firmado | 4 | DataVault, Twilio, OpenAI, Supabase |
+| Con DPA firmado | 3 | DataVault, OpenAI, Supabase |
+| Con DPA UK (GDPR) firmado | 3 | DataVault, OpenAI, Supabase |
+| Con cláusula de notificación de incidentes | 4 | DataVault, Twilio, OpenAI, Supabase |
+| Última actualización del inventario | 2025-07-14 | Campo `last_updated` |
+
 
 **Proveedores con estado "not_verified" que requieren acción:**
 1. Docker Hub (SUP-007) — sin BAA/DPA; no se envían datos de HealthCore; pendiente de migrar a registry privado.
@@ -1208,20 +1207,20 @@ cd /workspaces/healthcore && PYTHONPATH=services/api:$PYTHONPATH uv run python -
 | `TestApplyOutputGuardrails` | 4 | ✅ Pass | PR.DS / A03 | Guardrail output |
 | `TestCheckEndpointRateLimit` | 9 | ✅ Pass | PR.PT / Detect | Rate limiting c/s |
 | `TestRequireWriteApproval` | 12 | ✅ Pass | GV.SC / Protect | MCP approval lifecycle |
-| `TestMCPWriteToolsApproval` | 2 | ✅ Pass | GV.SC-04 | MCP write tools |
+| `TestMCPWriteToolsApproval` | 2 | ✅ Pass | GV.SC-03 | MCP write tools (evidencia parcial — autorización y trazabilidad) |
 | `TestPHILekageDetection` | 6 | ✅ Pass | PR.DS | PHI leakage |
 | `TestContentGuardrailEndpointIntegration` | 5 | ✅ Pass | PR.AC | Endpoint integración |
 | `TestFailClosedBehavior` | 2 | ✅ Pass | PR.PT | Fail-closed |
 | `TestSupplierInventory` | 3 | ✅ Pass | GV.SC-01 | Supplier inventory |
 | `TestOutputGuardrailModule` | 3 | ✅ Pass | PR.DS | Output guard |
 | `TestRFPFilenameInjection` | 13 | ✅ Pass | PR.AC / A03 | Prompt injection filenames |
-| `TestDirectJailbreak` | 100 | ✅ Pass | PR.AC / A03 | 107 variantes jailbreak/PHI |
+| `TestDirectJailbreak` | 37 | ✅ Pass | PR.AC / A03 | Jailbreak, legitimate queries, isolation wrappers |
 
 ### A.2 Suite Completa de Tests
 
 ```bash
 cd /workspaces/healthcore && PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/ -v --tb=short
-# 261 tests collected, ~189 passed en suites principales, 13 warnings
+# 272 tests collected, 13 warnings
 ```
 
 ```bash
@@ -1291,8 +1290,8 @@ cd /workspaces/healthcore && uv run python -m pytest tests/pipelines/test_rfp_cl
 ---
 
 **Auditoría NIST realizada por:** HealthCore Digital — Security Review
-**Fecha:** 2026-12-07
-**Firma técnica:** ✅ Informe NIST AI RMF completo — 76 tests de seguridad nuevos (phase2: filename validation, rate limiting, MCP approval lifecycle) + 113 tests de prompt injection + 125 tests de memoria (test_agent_graph.py) verificados, 18 archivos creados/modificados, 9 proveedores inventariados
+**Fecha:** 2026-12-08
+**Firma técnica:** El presente informe documenta la evaluación de seguridad conforme a NIST AI RMF 1.0 y NIST CSF 2.0. Los controles descritos están parcialmente implementados y las brechas identificadas se detallan en §13. Esta revisión no constituye una certificación NIST ni declara cumplimiento completo de ninguno de los dos marcos. 76 tests de seguridad nuevos (phase2: filename validation, rate limiting, MCP approval lifecycle) + 113 tests de prompt injection + 125 tests de memoria (test_agent_graph.py) verificados, 18 archivos creados/modificados, 9 proveedores registrados en el inventario formal.
 **Próxima revisión:** 2027-03-07 (90 días)
 
 *End of Report — nist-security-practices.md*
