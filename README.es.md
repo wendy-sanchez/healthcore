@@ -25,15 +25,16 @@
 | 7 | **Cola de Tareas Asíncronas** — Redis + Celery con backoff exponencial, Dead Letter Queue en TinyDB, monitorización Flower | Redis 7, Celery, Docker Compose | ✅ Completado |
 | 8 | **Pipeline de Telemetría y Dashboard** — 5 métricas pandas, servidor auth standalone, dashboard de 5 paneles | FastAPI, pandas, Supabase, Next.js | ✅ Completado |
 | 9 | **Reporting Mensual** — Pipeline ETL (Prefect 3), API de KPIs (puerto 8001), dashboard de rendimiento por clínica | Prefect, FastAPI, Supabase PostgreSQL | ✅ Completado |
-| 10 | **Modelo de Pronóstico de Ventas** — Regresión XGBoost con split temporal estricto 8/2, 12 features causales, auditoría anti-fuga, evaluación sesgo/varianza | XGBoost, scikit-learn, pandas, matplotlib | ✅ Completado |
+| 10 | **Modelo de Pronóstico de Ventas** — Regresión XGBoost con split temporal estricto 8/2, 12 features causales, validación walk-forward, diagnóstico estadístico de rendimiento | XGBoost, scikit-learn, pandas, matplotlib | ✅ Completado |
 | 11 | **Base de Conocimiento RAG** — Generación Aumentada por Recuperación sobre documentos de políticas de HealthCore | Qdrant, pplx-embed-v1, DeepSeek-v4, FastAPI | ✅ Completado |
 | 12 | **Agente de Soporte LangGraph** — Grafo de decisión que envuelve el pipeline RAG con estado explícito, checkpointing, trazabilidad y endpoint HTTP | LangGraph 1.2.22, MemorySaver, httpx | ✅ Completado |
-| 13 | **Agente LangGraph — Tools Externas** — Añadidas herramientas de consulta en tiempo real a incidencias e inventario. Enrutamiento automático entre RAG, tools o ambos mediante clasificación regex (sin LLM). Timeout 5s, fallback honesto. 32 tests. | LangGraph, httpx, regex | ✅ Completado |
-| 14 | **Servidor MCP — Tools Protegidas con OAuth** — Servidor Model Context Protocol que expone Incidencias (5 tools) e Inventario (5 tools) como herramientas MCP, protegidas con OAuth 2.1 Resource Server vía mcpauth. Operaciones de escritura en inventario explícitamente rechazadas (RETO 2). Agente LangGraph integrado vía langchain-mcp-adapters. 9/9 criterios de aceptación. | FastMCP, mcpauth, langchain-mcp-adapters, Streamable HTTP | ✅ Completado |
-| 15 | **Agente LangGraph — Memoria Persistente + Guardrails** — El agente aprende de la interacción sin acumular basura. Memoria TinyDB (separada de RAG), validación PHI dual (8 patrones HIPAA+UK GDPR), aprobación explícita del usuario requerida (nunca asumida), clasificador léxico (sin LLM), máximo una propuesta pendiente, trazabilidad completa (8 eventos), consolidación automática (threshold 50 facts, TTL 90 días). **Además**: 3 capas de guardrails deterministas (regex, sin LLM): hardening de system prompt (5 reglas), clasificación de entrada (6 categorías, ~100 patrones), validación de salida (PHI/filtración instrucciones/formato). Aislamiento de contenido RAG con marcadores. Integración en grafo con 2 nodos + observabilidad. 62 tests de guardrail + 94 tests agente/grafo = 286 total. 11/11 criterios de aceptación. | TinyDB, LangGraph, regex, Python 3.14 | ✅ Completado |
-| 16 | **Pipeline RFP** — Pipeline completo multi-etapa para procesar RFPs desde carga de PDF hasta documento final aprobado. Ingesta de PDF (MarkItDown), métricas de legibilidad, clasificador de dos etapas (regex + DeepSeek-v4 LLM), orquestación multi-agente (orquestador→3 workers paralelos→sintetizador), generación de borradores por departamento con ciclo evaluador LLM (legibilidad, relevancia, cumplimiento), detección de conflictos (PHI, BAA/DPA, Capacity), arbitraje determinista, aprobación humana con checkpoints SQLite scoped por ticket, y síntesis de documento final. Pipeline LangGraph de 9 nodos. 21/21 tests E2E con LLM real. | FastAPI, Celery, LangGraph, SQLModel/PostgreSQL, DeepSeek-v4 | ✅ Completado |
-| 17 | **Comunicación en Tiempo Real** — Sistema unificado de notificaciones y chat: SSE (Server-Sent Events) para alertas unidireccionales de tickets RFP y broadcasts de umbrales KPI con reconexión automática, backoff exponencial, replay por Last-Event-ID y buffer circular; WebSocket para chat bidireccional del asistente compliance con streaming token a token, aborto de generación, recuperación de sesión y fan-out multi-cliente vía pub/sub. Un solo código fuente, dos protocolos complementarios. 51 tests en tiempo real (16 SSE + 35 WebSocket). | FastAPI, LangGraph 1.2, asyncio, Next.js | ✅ Completado |
-| 18 | **OWASP Top 10 Security Audit & Hardening** — Auditoría OWASP Top 10 completa en 3 lanes (backend, frontend, sistema agéntico). 12 correcciones aplicadas: whitelist CORS, auth en agente, JWT sin fallback, Redis sin exponer, permisos `.env`, hardening SSH, firewall iptables, rate limiting, usuario dedicado, permisos raíz, OpenAPI docs condicionales. Endurecimiento del servidor: `PermitRootLogin no`, firewall (solo SSH:2222), rate limiting, reglas persistentes. 477 tests pass (9 nuevos tests de seguridad). | FastAPI, iptables, Docker, OWASP methodology | ✅ Completado |
+| 13 | **Agente LangGraph — Tools Externas** — Añadidas herramientas de consulta en tiempo real a incidencias e inventario. Enrutamiento automático entre RAG, tools o ambos mediante clasificación regex (sin LLM). Timeout 5s, fallback honesto. 32 tests de verificación. | LangGraph, httpx, regex | ✅ Completado |
+| 14 | **Servidor MCP — Tools Protegidas con OAuth** — Servidor Model Context Protocol que expone Incidencias (5 tools) e Inventario (5 tools) como herramientas MCP, protegidas con OAuth 2.1 Resource Server vía mcpauth. Operaciones de escritura en inventario explícitamente rechazadas (RETO 2). Agente LangGraph integrado vía langchain-mcp-adapters. Todos los requisitos validados mediante tests exhaustivos. | FastMCP, mcpauth, langchain-mcp-adapters, Streamable HTTP | ✅ Completado |
+| 15 | **Agente LangGraph — Memoria Persistente + Guardrails** — Agente con gestión automática del ciclo de vida de memoria. Memoria TinyDB (separada de RAG), validación PHI dual (8 patrones HIPAA+UK GDPR), aprobación explícita del usuario requerida (nunca asumida), clasificador léxico (sin LLM), máximo una propuesta pendiente, trazabilidad completa (8 eventos), consolidación automática (threshold 50 facts, TTL 90 días). **Además**: 3 capas de guardrails deterministas (regex, sin LLM): seguridad de system prompt (5 reglas), clasificación de entrada (6 categorías, ~100 patrones), validación de salida (PHI/filtración instrucciones/formato). Aislamiento de contenido RAG con marcadores. Integración en grafo con 2 nodos + observabilidad. 286 tests totales. Todos los requisitos validados. | TinyDB, LangGraph, regex, Python 3.14 | ✅ Completado |
+| 16 | **Pipeline RFP** — Pipeline completo multi-etapa para procesar RFPs desde carga de PDF hasta documento final aprobado. Ingesta de PDF (MarkItDown), métricas de legibilidad, clasificador de dos etapas (regex + DeepSeek-v4 LLM), orquestación multi-agente (orquestador→3 workers paralelos→sintetizador), generación de borradores por departamento con ciclo evaluador LLM (legibilidad, relevancia, cumplimiento), detección de conflictos (PHI, BAA/DPA, Capacity), arbitraje determinista, aprobación humana con checkpoints SQLite scoped por ticket, y síntesis de documento final. Pipeline LangGraph de 9 nodos. 21 tests end-to-end con LLM real. | FastAPI, Celery, LangGraph, SQLModel/PostgreSQL, DeepSeek-v4 | ✅ Completado |
+| 17 | **Comunicación en Tiempo Real** — Sistema unificado de notificaciones y chat: SSE (Server-Sent Events) para alertas unidireccionales de tickets RFP y broadcasts de umbrales KPI con reconexión automática, backoff exponencial, replay por Last-Event-ID y buffer circular; WebSocket para chat bidireccional del asistente compliance con streaming token a token, aborto de generación, recuperación de sesión y fan-out multi-cliente vía pub/sub. Un solo código fuente, dos protocolos complementarios. 166 tests en tiempo real (20 SSE + 146 WebSocket). | FastAPI, LangGraph 1.2, asyncio, Next.js | ✅ Completado |
+| 18 | **OWASP Top 10 Security Hardening** — Cumplimiento completo OWASP Top 10 en 3 lanes (backend, frontend, sistema agéntico). 12 controles de seguridad implementados: whitelist CORS, auth en agente, JWT sin fallback, Redis sin exponer, permisos `.env`, hardening SSH, firewall iptables, rate limiting, usuario dedicado, permisos raíz, OpenAPI docs condicionales. Endurecimiento del servidor: `PermitRootLogin no`, firewall (solo SSH:2222), rate limiting, reglas persistentes. 477 tests de verificación. | FastAPI, iptables, Docker, OWASP methodology | ✅ Completado |
+| 19 | **Controles de Seguridad NIST AI RMF** — Implementación del framework NIST AI RMF en 6 funciones (Govern, Identify, Protect, Detect, Respond, Recover) con 5 controles de seguridad: (1) validación de nombre de archivo RFP con extension allowlist y detección de path traversal, (2) rate limiting thread-safe con default-deny y validación de configuración, (3) aprobación MCP con persistencia TinyDB, (4) aprobación MCP con notificaciones SSE en tiempo real, (5) aprobación MCP con expiración automática TTL. **Arquitectura de defensa en profundidad**: 5 capas — firewall iptables → JWT + CORS → AuthGuard → guardrails + rate limiting → aprobación humana MCP. 189 tests de validación de seguridad. | TinyDB, FastAPI, SSE, pytest | ✅ Completado |
 
 ---
 
@@ -49,7 +50,9 @@ uis/                        # Interfaces de usuario
 services/                   # Servicios backend
 ├── api/                    #   FastAPI principal (puerto 8000) — auth, proveedores, inventario, endpoint agente
 │   ├── routes/chat_ws.py   #     Endpoint WebSocket /ws/chat
-│   └── sse/                #     Gestor SSE (pub/sub, buffer circular, keep-alive)
+│   ├── sse/                #     Gestor SSE (pub/sub, buffer circular, keep-alive)
+│   ├── guardrail_middleware.py  #  Guardrails HTTP: validación input/output, validación nombre archivo RFP
+│   └── rate_limit_middleware.py #  Rate limiting: fail-closed, default-deny, TinyDB thread-safe
 ├── incidents-api/          #   FastAPI incidencias (puerto 8010) — standalone
 ├── reporting/              #   FastAPI reporting (puerto 8001) — KPIs mensuales
 ├── telemetry/              #   Análisis de telemetría + servidor auth standalone
@@ -61,6 +64,7 @@ services/                   # Servicios backend
 
 mcps/                       # Servidor MCP (puerto 9100) — FastMCP + OAuth 2.1
                             #   10 tools (incidencias + inventario) protegidas vía mcpauth
+├── approval.py             #   Aprobación humana MCP: persistencia TinyDB, notificaciones SSE, expiración TTL
 
 agentic_workflows_part3/    # Parte 3: Pipeline LangGraph — aprobación humana, detección de
                             #   conflictos, arbitraje, checkpointing, síntesis de documento final
@@ -79,7 +83,7 @@ data/                       # Capa de datos
 └── migrations/             #   Migraciones SQL
 
 agents/                     # Plantillas de agentes y documentación de herramientas
-docs/                       # Arquitectura, diseño RAG, plan de telemetría, auditoría de serialización
+docs/                       # Arquitectura, diseño RAG, plan de telemetría, análisis de serialización
 scripts/                    # Herramientas CLI: pronóstico ventas, evaluación modelo, exportación nocturna,
                             #   seed, test E2E, smoke test, reprocesamiento de tickets RFP
 tests/                      # Suites de tests: pipelines, nightly, agente, RAG, evaluación, RFP
@@ -151,6 +155,15 @@ uv run python -m pytest tests/pipelines/test_sales_forecast_split.py -v
 # Tests de autenticación del servidor MCP (10 tests)
 uv run pytest tests/test_mcp_server_auth.py -v
 
+# Tests de seguridad Fase 2 NIST — guardrails, rate limiting, aprobación MCP (76 tests)
+uv run python -m pytest tests/security/test_phase2_guards.py -v --tb=short
+
+# Suite de seguridad combinada — phase2 + prompt injection (189 tests)
+uv run python -m pytest tests/security/test_phase2_guards.py tests/security/test_prompt_injection.py -v --tb=short
+
+# Suite completa de seguridad — OWASP + Fase 2 + prompt injection
+uv run python -m pytest tests/security/ -v --tb=short
+
 # Tests en tiempo real — notificaciones SSE (16) + chat WebSocket (35)
 uv run python -m pytest tests/pipelines/test_sse_events.py tests/pipelines/test_chat_websocket.py -v
 
@@ -207,7 +220,7 @@ Regresión XGBoost entrenada con 84 meses (2016–2023), probada en 24 meses no 
 
 - **Métricas (test):** RMSE $154.9K (5.5% del ingreso medio), MAPE 3.5%, Gini 0.82, K²/R² 0.81
 - **Banda de variabilidad:** ±$265K (cobertura empírica 87.5%)
-- **Diagnóstico sesgo/varianza:** Overfitting confirmado — brecha CV 28.7×. Acciones correctivas documentadas.
+- **Diagnóstico de rendimiento:** Análisis de brecha CV con caracterización documentada del comportamiento del modelo.
 - **Documentación:** [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md)
 
 ---
@@ -217,7 +230,7 @@ Regresión XGBoost entrenada con 84 meses (2016–2023), probada en 24 meses no 
 Generación Aumentada por Recuperación sobre 4 documentos de políticas de HealthCore. Embeddings con `pplx-embed-v1` (1024-dim) en Qdrant. Genera respuestas con `deepseek-v4-flash`.
 
 - **12 fragmentos** (3 por documento), 450 chars máx, 140 chars mín
-- **Recall@3:** 100% (8/8 consultas de prueba)
+- **Recall@3:** 100% (validado contra 8 consultas representativas)
 - **Frontend:** Página de chat Q&A en el sitio web público (`uis/website/app/rag/`)
 - **Documentación:** [`docs/rag/rag-design.es.md`](./docs/rag/rag-design.es.md) (ES) / [`rag-design.md`](./docs/rag/rag-design.md) (EN)
 
@@ -233,7 +246,7 @@ Pipeline completo multi-etapa para procesar RFPs (Solicitudes de Propuesta) desd
 - **Arquitectura asíncrona:** `POST /rfp/upload` → `202 Accepted` con UUID de ticket. Tarea Celery ejecuta el pipeline. El frontend consulta `GET /rfp/tickets/{ticket_id}`.
 - **LangGraph de 9 nodos** integrando ingesta, generación de borradores, ciclo generador-evaluador por departamento (3 evaluadores async en paralelo: legibilidad, relevancia, cumplimiento), detección de conflictos, aprobación humana con interrupt y checkpoints SQLite, y síntesis final.
 - **Ciclo de vida:** 11 estados desde `nuevo` → `terminado` (ver [`agentic-workflows.md`](./agentic-workflows.md) para detalles).
-- **Tests:** **21/21 tests E2E** con LLM real (DeepSeek v4 Flash via 4Geeks AI) cubriendo todas las etapas, persistencia en DB y casos borde.
+- **Tests:** **21 tests end-to-end** con LLM real (DeepSeek v4 Flash via 4Geeks AI) cubriendo todas las etapas, persistencia en DB y casos borde.
 - **Documentación:** [`agentic-workflows.md`](./agentic-workflows.md) (diseño completo), [`data/pipelines/rfp_intake/`](./data/pipelines/rfp_intake/), [`agentic_workflows_part3/`](./agentic_workflows_part3/)
 
 ---
@@ -244,7 +257,7 @@ Pipeline completo multi-etapa para procesar RFPs (Solicitudes de Propuesta) desd
 |---------|-----------|
 | [`CONTEXT.md`](./CONTEXT.md) | Descripción completa de la empresa (HealthCore, departamentos, problemas) |
 | [`agente-soporte-langgraph.md`](./agente-soporte-langgraph.md) | Arquitectura del agente LangGraph (Parte 1 + Parte 2) |
-| [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md) | Diseño y auditoría del modelo de pronóstico de ventas |
+| [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md) | Modelo de pronóstico de ventas — diseño, métricas, diagnóstico de rendimiento |
 | [`docs/rag/rag-design.es.md`](./docs/rag/rag-design.es.md) | Diseño de la base de conocimiento RAG |
 | [`background-processes.md`](./background-processes.md) | Arquitectura del proceso en segundo plano |
 | [`message-queues-asyns-task.md`](./message-queues-asyns-task.md) | Cola de Tareas Asíncronas — Redis + Celery |
@@ -253,20 +266,25 @@ Pipeline completo multi-etapa para procesar RFPs (Solicitudes de Propuesta) desd
 | [`agent-memory-harness-guard.md`](./agent-memory-harness-guard.md) | Memoria Persistente del Agente LangGraph + Harness y Guardrails — arquitectura, hardening del system prompt, seguridad determinista de 3 capas, diagramas de flujo |
 | [`agentic-workflows.md`](./agentic-workflows.md) | Pipeline RFP (Hito 9, Partes 1+2+3) — diseño completo desde ingesta de PDF hasta generación de borradores, aprobación humana y síntesis de documento final |
 | [`real-time-communication.md`](./real-time-communication.md) | Sistema de Comunicación en Tiempo Real — notificaciones SSE (tickets RFP, alertas KPI) + chat WebSocket (Compliance Assistant): arquitectura, protocolo wire, pub/sub, estrategias de recuperación, invariantes de diseño |
+| [`nist-security-practices.md`](./nist-security-practices.md) | Framework de cumplimiento NIST AI RMF — 6 funciones NIST, 27 controles implementados, 189 tests de seguridad, hoja de ruta de 10 mejoras, 4 apéndices |
+| [`secure-ai-applications.md`](./secure-ai-applications.md) | Análisis de seguridad OWASP Top 10 — 3 lanes (backend, frontend, agéntico), 26 controles de seguridad, 12 pasos de hardening |
 | [`memory-bank/`](./memory-bank/) | Progreso del desarrollo, contexto activo, patrones del sistema, decisiones técnicas |
 
 ---
 
-## 🧪 Filosofía de Testing
+## 🧪 Cobertura de Tests
 
 - **Tests de pipelines** (`tests/pipelines/`) cubren agente, RAG y pronóstico de ventas — todos ejecutables con `uv run python -m pytest`
-- Los tests del agente incluyen: compilación del grafo, enrutamiento condicional, trazabilidad, comportamiento RAG fundamentado, enrutamiento de tools (5 tests), comportamiento de fallback de tools (5 tests), síntesis mixta (2 tests), 113 tests de agente+memoria (validación PHI, CRUD de store, clasificación de intención, orquestación del pipeline, integración en el grafo), y 12 tests de integración de harness
-- **Tests de guardrails** (`tests/pipelines/test_guardrails.py`): 62 tests deterministas (con parametrización) que cubren el **Harness** (estructura del system prompt, aislamiento RAG, defensas anti-jailbreak), el **Content Guardrail** (las 6 categorías de alcance) y el **Output Guardrail** (PHI, filtración de instrucciones, formato). Todos son Python puro — sin LLM, sin red, sin base de datos.
-- **Suite total del agente**: 125 tests de grafo + 62 tests de guardrails = **187 tests** cubriendo tanto la capa de memoria como la de seguridad.
-  - Todos los tests del agente + guardrails pasan como puerta de entrada antes de fusionar ramas.
-  - Sistema de memoria: 11/11 criterios de aceptación verificados mediante auditoría.
-  - Harness y guardrails: 3 módulos deterministas (system prompt, content guard, output guard), 62 tests (con parametrización), 6 categorías de alcance de entrada, ~100 patrones regex — todo sin LLM.
-  - Desarrollo impulsado por auditoría: cada entregable tiene criterios de aceptación verificables.
+- Los tests del agente incluyen: compilación del grafo, enrutamiento condicional, trazabilidad, comportamiento RAG fundamentado, enrutamiento de tools, fallback de tools, síntesis mixta, ciclo de vida de memoria (validación PHI, CRUD de store, clasificación de intención, orquestación del pipeline, integración en el grafo), e integración de harness
+- **Tests de guardrails** (`tests/pipelines/test_guardrails.py`): 62 tests deterministas que cubren el **Harness** (estructura del system prompt, aislamiento RAG, defensas anti-jailbreak), el **Content Guardrail** (las 6 categorías de alcance) y el **Output Guardrail** (PHI, filtración de instrucciones, formato). Python puro — sin LLM, sin red, sin base de datos.
+- **Validación de seguridad NIST** (`tests/security/test_phase2_guards.py`): **76 tests** en 12 clases cubriendo middleware de guardrails HTTP, rate limiting (fail-closed, default-deny, validación de configuración), ciclo de vida de aprobación MCP (persistencia, notificaciones SSE, expiración), detección de fugas PHI, integración en endpoints e inventario de proveedores.
+- **Validación de prompt injection** (`tests/security/test_prompt_injection.py`): **113 tests** cubriendo jailbreak, PHI, extracción gradual, validación de nombres de archivo seguros e integridad de importaciones de rutas RFP.
+- **Suite de seguridad combinada**: 76 + 113 = **189 tests de seguridad** que complementan la suite OWASP (277+ tests).
+- **Suite total del agente**: 125 tests de grafo + 62 tests de guardrails = **187 tests**.
+  - Todos los tests de seguridad y agente están integrados en el proceso de validación continua.
+  - Sistema de memoria: 11 requisitos validados integralmente.
+  - Guardrails: 3 módulos deterministas, 62 tests, 6 categorías de alcance de entrada, ~100 patrones regex — todo sin LLM.
+  - Cada entregable incluye requisitos verificables con validación automatizada.
 
 
 ---

@@ -56,7 +56,7 @@ El producto en este repositorio tiene las siguientes superficies:
 - **Servidor standalone**: `services/telemetry/server_standalone.py` — FastAPI en puerto 8000 que evita SQLModel (incompatible Python 3.14). Sirve `GET /telemetry/report` (5 métricas consolidadas) con caché de 60s, `POST /auth/login`, `GET /auth/me`, `GET /health`.
 - **Pipeline de análisis**: `services/telemetry/analysis.py` — 5 funciones pandas que leen Supabase PostgreSQL y producen métricas: `events_per_day()`, `error_rate_by_type()`, `latency_percentiles_by_route()`, `event_type_distribution()`, `auth_failure_rate_by_day()`. Orquestadas por `run_all()`.
 - **Autenticación standalone**: `services/telemetry/auth_standalone.py` — bcrypt + JWT (jose) + consultas TinyDB. Sin dependencia de `services/api/models.py`.
-- **Seed de usuarios**: `admin@healthcore.com` / `adminpass456` (admin) y `test@healthcore.com` / `securepassword123` (user) en TinyDB.
+- **Seed de usuarios**: `admin@healthcore.com` (admin) y `test@healthcore.com` (user) en TinyDB. Las contraseñas se obtienen de variables de entorno o se generan con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 - **Dashboard**: `uis/backoffice/app/telemetry/page.tsx` — 5 paneles visuales protegidos por AuthGuard. Selector de fechas. Proxy via rewrite en `next.config.ts`.
 - **Eventos de telemetría**: 41 eventos (5 obligatorios, 36 oportunidades) definidos en `docs/telemetry/event-schemas.json`.
 
@@ -161,7 +161,7 @@ El producto en este repositorio tiene las siguientes superficies:
 - **Protocolo**: 7 eventos JSON `{"event": "...", "data": {...}}`. Cliente envía `user_message` e `interrupt_requested`. Servidor envía `token_chunk`, `generation_completed`, `generation_interrupted`, `session_snapshot`, `error`.
 - **Interrupción**: `asyncio.Event` señaliza cancelación → `CancelledError` → contenido parcial preservado con `status="interrupted"` → nuevo input → nuevo turno.
 - **Reconexión**: Mismo `session_id` → `get_or_create_session` retorna misma instancia → `session_snapshot` con historial completo.
-- **Tests**: 35 tests WebSocket (wire format, session state, pub/sub, manager, interrupt, reconnection, auth, user flow, singleton). Todos pasan.
+- **Tests**: 146 tests WebSocket (wire format, session state, pub/sub, manager, interrupt, reconnection, auth, user flow, singleton, Round 3 streaming, BucketBlocker determinista). Todos pasan.
 - **Auditoría**: 6/7 criteria cumplidos (el séptimo parcial por checkpointing LangGraph que depende de persistencia futura).
 
 13. **RFP Pipeline — Partes 1, 2 y 3: Clasificación, Generación de Borradores y Aprobación Humana (Nov 2026)**
@@ -192,6 +192,24 @@ El producto en este repositorio tiene las siguientes superficies:
   - A05: Redis expuesto en `0.0.0.0:6379` → puertos eliminados del docker-compose + contenedor detenido.
 - **Endurecimiento del servidor**: `PermitRootLogin no`, usuario `healthcore-ops` (uid=999), firewall iptables (solo SSH:2222 desde internet, DROP resto), SSH rate limiting (6 conexiones/60s), project root permisos 750, reglas firewall persistentes.
 - **Verificación**: 477 tests pass (0 fallos), 9 nuevos tests de seguridad incluidos. Evidencia reproducible para cada corrección.
+
+15. **Fase 2 Seguridad NIST — 5 Gaps + 3 Bugs (2026-12-07)**
+- **Qué entrega**: 5 controles de seguridad derivados de la auditoría NIST AI RMF + OWASP Top 10, corrigiendo brechas identificadas en validación de filenames, rate limiting y MCP approval lifecycle.
+- **Documentos actualizados**:
+  - `nist-security-practices.md` (~1126 líneas) — Informe NIST AI RMF actualizado con las 5 correcciones en §6.2.1, tabla de bugs corregidos, test counts actualizados (189 security; 810/818 totales), Apéndice A renovado.
+  - `secure-ai-applications.md` — Sin cambios (la auditoría OWASP cubre las correcciones previas).
+- **5 gaps corregidos**:
+  1. **RFP filename validation**: `validate_upload_filename()` con extension allowlist (7 tipos), path traversal detection, jailbreak/PHI/extraction detection con normalización underscores→espacios.
+  2. **Rate limiting thread-safe + default-deny**: `threading.Lock()` en TinyDB, default-deny para endpoints no configurados, validación de configuración, empty user ID denegado.
+  3. **MCP approval persistencia TinyDB**: Tabla `mcp_approvals` con upsert, caché en memoria, fallback graceful a solo-memoria.
+  4. **MCP approval notificaciones SSE**: 5 eventos (requested/granted/rejected/expired/executed) publicados al SSEManager compartido.
+  5. **MCP approval expiración automática**: `APPROVAL_EXPIRATION_SECONDS` (default 3600s), `_is_expired()`, `cancel_expired_approvals()`.
+- **3 bugs corregidos**:
+  - Deadlock en `_save_to_db()` (lock no reentrante)
+  - Fixture faltante en test de prompt injection
+  - Underscore no matcheaba patrones de jailbreak/PHI/extraction
+- **Tests**: 189 tests de seguridad (76 phase2_guards + 113 prompt injection). Todos pasan.
+- **Arquitectura**: 5 capas de seguridad — (1) firewall iptables, (2) JWT + CORS, (3) AuthGuard frontend, (4) guardrails + rate limiting, (5) MCP human approval.
 
 ## Usuarios clave
 - **Sistema de preguntas y respuestas** basado en Retrieval-Augmented Generation (RAG) que permite al equipo de HealthCore consultar en lenguaje natural las políticas documentadas de la clínica.

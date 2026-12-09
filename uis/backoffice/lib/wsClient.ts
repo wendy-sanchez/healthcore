@@ -277,7 +277,6 @@ export function useWsChat(options: UseWsChatOptions): UseWsChatReturn {
     clientRef.current = client;
     client.connect();
   }, [sessionId, onToken, onCompleted, onInterrupted, onMessageUpdated, onSnapshot, onError]);
-  }, [sessionId, onToken, onCompleted, onInterrupted, onSnapshot, onError]);
 
   const disconnect = useCallback(() => {
     clientRef.current?.disconnect();

@@ -2172,11 +2172,11 @@ class TestMemoryGraphIntegration:
         assert proposal_info.get("phi_rejected") is True, (
             f"Paso 1: Debe detectar PHI. Propuesta: {proposal_info}"
         )
-        assert "phi_matches_count" in proposal_info, (
-            "Paso 1: Debe incluir el conteo de coincidencias PHI"
-        )
-        assert isinstance(proposal_info["phi_matches_count"], int), (
-            "Paso 1: phi_matches_count debe ser un entero"
+        # NOTA: phi_matches_count se eliminó de proposal_info porque
+        # las coincidencias PHI no deben almacenarse ni exponerse
+        # (requisito B: PHI protegido en logs/auditoría).
+        assert "phi_matches_count" not in proposal_info, (
+            "Paso 1: No debe incluir coincidencias PHI por seguridad"
         )
 
         # ── Paso 2: Mensaje explícito al usuario ────────────────────

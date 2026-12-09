@@ -34,6 +34,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 from services.agent.chat.manager import get_chat_manager
 from services.agent.chat.models import make_session_snapshot, make_error
+from services.agent.guardrails.content_guard import classify_input_scope, ScopeClassification
+from services.api.rate_limit_middleware import check_endpoint_rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +292,39 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
                     await _send_error(websocket, "text demasiado largo")
                     continue
 
+                # ── Rate limiting por usuario en WebSocket chat ──
+                if not check_endpoint_rate_limit(user_id, "chat_ws"):
+                    await _send_error(
+                        websocket,
+                        "Has excedido el límite de mensajes. Intenta de nuevo más tarde.",
+                    )
+                    continue
+
+                # ── Content guardrail: clasificar input antes de llegar al LLM ──
+                guard_result = classify_input_scope(text)
+                if guard_result.blocked:
+                    logger.info(
+                        "WebSocket guardrail bloqueó mensaje: classification=%s user=%s",
+                        guard_result.classification.value,
+                        user_id,
+                    )
+                    # Enviar respuesta de bloqueo como un token_chunk
+                    blocked_response = guard_result.response or (
+                        "Lo siento, no puedo procesar esa solicitud."
+                    )
+                    await websocket.send_text(
+                        json.dumps({
+                            "event": "generation_completed",
+                            "data": {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": blocked_response,
+                                }
+                            },
+                        })
+                    )
+                    continue
+
                 if text:
                     await manager.handle_user_message(session_id, text)
 
@@ -302,7 +337,38 @@ async def websocket_chat_endpoint(websocket: WebSocket) -> None:
 
                 new_input = new_input.strip()
 
-                if new_input:
+                if new_input:                    # ── Rate limiting por usuario en interrupción ──
+                    if not check_endpoint_rate_limit(user_id, "chat_ws"):
+                        await _send_error(
+                            websocket,
+                            "Has excedido el límite de mensajes. Intenta de nuevo más tarde.",
+                        )
+                        continue
+
+                    # ── Content guardrail: validar new_input antes de
+                    #    pasarlo al manager (misma protección que user_message) ──
+                    guard_result = classify_input_scope(new_input)
+                    if guard_result.blocked:
+                        logger.info(
+                            "WebSocket guardrail bloqueó interrupción: classification=%s user=%s",
+                            guard_result.classification.value,
+                            user_id,
+                        )
+                        blocked_response = guard_result.response or (
+                            "Lo siento, no puedo procesar esa solicitud."
+                        )
+                        await websocket.send_text(
+                            json.dumps({
+                                "event": "generation_completed",
+                                "data": {
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": blocked_response,
+                                    }
+                                },
+                            })
+                        )
+                        continue
                     await manager.handle_interrupt(session_id, new_input)
                 else:
                     # Interrupción sin redirección â€” solo parar la

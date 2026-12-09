@@ -113,6 +113,22 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - **Incidents API auth**: Módulo ligero `services/incidents-api/auth.py` con `get_current_user_id()` — valida JWT (firma, expiración, `sub`) sin cargar usuario de DB. Usado en 9 endpoints de incidents.
 - **Frontend role guards**: `AuthGuard.tsx` (backoffice) — `ADMIN_ROUTES = ["/incidents-manager"]`, `STAFF_ROUTES = ["/rfp", "/telemetry", "/compliance", "/incidents", "/reporting", "/suppliers", "/knowledge", "/inventory"]`. Redirección a `/?error=role_required_*`.
 - **Redis authentication**: `docker-compose.yml` — `--requirepass "$$REDIS_PASSWORD"` condicional en comando de Redis. `REDIS_PASSWORD` propagado a backend, incidents-backend, celery-worker, flower. `services/celery_app.py` — auto-inyección de `:password@` en `REDIS_URL`.
+
+### Fase 2 — Seguridad NIST: Guardrails HTTP, Rate Limiting, MCP Approval (2026-12-07)
+- **Stack**: FastAPI, TinyDB 4.9.0, threading, asyncio SSE, pytest 9.2.0.
+- **Nuevos módulos de seguridad**:
+  - `services/api/guardrail_middleware.py` — Middleware unificado de guardrails para endpoints HTTP. Contiene `apply_input_guardrails()`, `apply_output_guardrails()`, `build_guardrail_error_response()`, y `validate_upload_filename()`. Reutiliza `_is_jailbreak()`, `_has_phi()`, `_is_gradual_extraction()` de `content_guard.py` con normalización underscores→espacios.
+  - `services/api/rate_limit_middleware.py` — Rate limiting basado en TinyDB con configuración por endpoint (`_RATE_LIMIT_CONFIG`). Thread-safe via `threading.Lock()`. Default-deny para endpoints no configurados. Fail-closed si DB no disponible. Validación de config: `_validate_config_value()` rechaza cero/negativos. Empty user ID → denegado. Cleanup automático de entradas expiradas.
+  - `mcps/approval.py` — Sistema de aprobación humana para MCP write tools. Triple funcionalidad: (1) Persistencia TinyDB (`mcp_approvals` table con upsert), (2) Notificaciones SSE (5 eventos: requested/granted/rejected/expired/executed via SSEManager), (3) Expiración (TTL configurable via `APPROVAL_EXPIRATION_SECONDS`, default 3600s). Thread-safe con `threading.Lock()`. Skip flag via `MCP_SKIP_APPROVAL` env var evaluada en tiempo de llamada.
+- **PYTHONPATH para tests**: Los módulos que importan `database` desde `services/api/` requieren `PYTHONPATH=services/api:$PYTHONPATH` para ejecutarse.
+- **Base de datos TinyDB**: `services/api/database.py` — `get_db()` retorna instancia de TinyDB. Tabla única para suppliers. Para rate limiting y MCP approvals se usan tablas separadas dentro del mismo archivo `db.json`.
+- **Comandos de tests de seguridad Fase 2**:
+  - `PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/test_phase2_guards.py -v` (76 tests)
+  - `PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/ -v` (189 tests phase2 + prompt injection)
+  - `PYTHONPATH=services/api:$PYTHONPATH uv run python -m pytest tests/security/test_phase2_guards.py::TestClassName -v` (tests por clase)
+- **Documentos de seguridad**: `nist-security-practices.md` (~1126 líneas) — Informe NIST AI RMF completo con 12 secciones, apéndices A-D, 5 gaps documentados en §6.2.1, 3 bugs corregidos, 189 tests de seguridad + 810/818 totales documentados.
+- **Arquitectura de seguridad ampliada** (5 capas): (1) firewall iptables (red), (2) JWT + `require_role`/`get_current_user` + CORS whitelist (aplicación), (3) AuthGuard role-based routes (frontend), (4) guardrails de contenido + validación filename + rate limiting (middleware), (5) MCP human approval con persistencia/notificaciones/expiración (operaciones de escritura).
+- **Guardrail middleware**: `apply_input_guardrails()` clasifica en 7 categorías (JAILBREAK → PHI → PERSONAL_TASK → GRADUAL_EXTRACTION → SMALL_TALK → DOMAIN → OUT_OF_DOMAIN). `validate_upload_filename()` para nombres de archivo con extension allowlist y normalización de underscores para pattern matching. `apply_output_guardrails()` valida formato, leaked instructions y sensitive data. `build_guardrail_error_response()` genera respuesta de error estandarizada.
 - **CORS**: Ambos servicios (API principal puerto 8000 e Incidents API puerto 8010) usan lista blanca explícita: `localhost:3000`, `localhost:3001`, `localhost:8000`, `healthcore.app`. Sin `allow_origins=["*"]`.
 - **23 vulnerabilidades corregidas**: CORS, JWT, .env, Redis, SSH, firewall, frontend, agent endpoints, RFP, Knowledge, RAG, Incidents API, Tasks, Flower, frontend roles.
 - **Variables de entorno clave**: `JWT_SECRET_KEY` (requerida, sin default), `ENABLE_DOCS` (opcional, controla /docs y /redoc), `REDIS_PASSWORD` (opcional, activa auth en Redis).
@@ -257,7 +273,7 @@ El clasificador (`data/pipelines/rfp_intake/classifier.py`) incluye una nueva fu
 - **`server_standalone.py`**: FastAPI independiente (puerto 8000) que evita SQLModel 0.0.42 (incompatible con Python 3.14 — `TypeError: issubclass()` en `models.py` L315).
 - **`analysis.py`**: Pipeline de análisis con **pandas** + `read_sql()` sobre **Supabase PostgreSQL**. 5 funciones métricas: `events_per_day()`, `error_rate_by_type()`, `latency_percentiles_by_route()`, `event_type_distribution()`, `auth_failure_rate_by_day()`. Orquestadas por `run_all()` → `GET /telemetry/report`.
 - **`auth_standalone.py`**: Módulo de autenticación autónomo (passlib bcrypt + python-jose JWT + TinyDB). No depende de `services/api/models.py`.
-- **`seed_auth_users.py`**: Script autónomo para crear usuarios en TinyDB (admin@healthcore.com / adminpass456, test@healthcore.com / securepassword123).
+- **`seed_auth_users.py`**: Script autónomo para crear usuarios en TinyDB (admin@healthcore.com, test@healthcore.com). Las contraseñas se obtienen de variables de entorno (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o se generan criptográficamente con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 - **Dependencias**: FastAPI, uvicorn, pandas, python-jose, passlib, bcrypt, TinyDB, supabase (opcional).
 - **Caché**: diccionario en memoria con `time.monotonic()` + TTL 60s para el reporte.
 - **Auth endpoints**: `POST /auth/login` (JWT), `GET /auth/me` (perfil+rol).
@@ -690,8 +706,8 @@ El pipeline de generación y evaluación de borradores usa `asyncio` para parale
 - Tests API incidencias: cd services/incidents-api && uv run pytest
 - Website dev: cd uis/website && npm run dev
 - Login test admin: admin@healthcore.com / Admin123! (creado vía API)
-- Login telemetry admin: admin@healthcore.com / adminpass456 (seed en TinyDB)
-- Login telemetry test: test@healthcore.com / securepassword123 (seed en TinyDB)
+- Login telemetry admin: admin@healthcore.com (seed en TinyDB, password vía env var o generada con secrets)
+- Login telemetry test: test@healthcore.com (seed en TinyDB, password vía env var o generada con secrets)
 - Servidor standalone telemetry: cd services/telemetry && python server_standalone.py (puerto 8000)
 - Seed usuarios telemetry: cd services/telemetry && python seed_auth_users.py
 - Analysis pipeline test: cd services/telemetry && python -c "from analysis import *; r=run_all(); print({k: len(v) for k,v in r.items()})"
@@ -708,7 +724,7 @@ El pipeline de generación y evaluación de borradores usa `asyncio` para parale
 - **Stack**: bcrypt + python-jose (JWT HS256, 24h expiración) + TinyDB (`data/process/suppliers_db.json`).
 - **CORS**: permitido para todos los orígenes (desarrollo).
 - **No depende de SQLModel ni Supabase**: evita el crash de `models.py` L315 en Python 3.14.
-- **Credenciales semilla**: `admin@healthcore.com` / `adminpass456` (admin), `test@healthcore.com` / `securepassword123` (user).
+- **Credenciales semilla**: `admin@healthcore.com` (admin), `test@healthcore.com` (user). Contraseñas vía env vars (`SEED_ADMIN_PASSWORD`, `SEED_TEST_PASSWORD`) o generadas con `secrets.token_urlsafe()`.
 - **Bug corregido**: `/auth/me` cambiado de query param a `Header(None)` para leer correctamente `Authorization: Bearer <token>`.
 
 ### Reporting API (`services/reporting/`)

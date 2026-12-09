@@ -2,6 +2,76 @@
 
 ## Estado actual del desarrollo
 
+### Fase 2 — Seguridad NIST: 5 Gaps + 3 Bugs Fix (2026-12-07)
+
+**✅ COMPLETADO — 5 gaps de seguridad corregidos + 3 bugs. 189/189 tests de seguridad pasan (76 phase2 + 113 prompt injection).**
+
+**Documentos de seguridad actualizados:**
+- `nist-security-practices.md` — Informe NIST AI RMF completo actualizado con las 5 correcciones, tabla de brechas 6.2.1 con 3 bugs, test counts actualizados (189 security; 810/818 totales), Apéndice A renovado
+- `secure-ai-applications.md` — Auditoría OWASP Top 10 completa (10 categorías × 3 lanes, correcciones 4.1-4.26)
+
+**Gap 1 — Validación de nombre de archivo RFP:**
+- `validate_upload_filename()` en `guardrail_middleware.py`
+- Extension allowlist: `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, `.jpg`, `.png`
+- Path traversal detection: regex `(?:\.\.[/\\]|~/|\\0)`
+- 255 char limit, control char rejection
+- Jailbreak/PHI/extraction detection con normalización underscores→espacios
+- 18 tests
+
+**Gap 2 — Rate limiting thread-safe + default-deny:**
+- `threading.Lock()` en operaciones TinyDB
+- Default-deny: endpoints no configurados → `False`
+- `_validate_config_value()` rechaza cero/negativos
+- Empty user ID (`None`/`""`) → denegado
+- 9 tests
+
+**Gap 3 — MCP approval con persistencia TinyDB:**
+- Tabla `mcp_approvals` con `_save_to_db()` / `_load_from_db()`
+- Caché en memoria con carga al inicio
+- Fallback graceful a solo-memoria
+- 12 tests
+
+**Gap 4 — MCP approval con notificaciones SSE:**
+- 5 eventos SSE: `approval_requested`, `approval_granted`, `approval_rejected`, `approval_expired`, `approval_executed`
+
+**Gap 5 — MCP approval con expiración automática:**
+- `APPROVAL_EXPIRATION_SECONDS` (default 3600s)
+- `_is_expired()`, `cancel_expired_approvals()`, verificación inline
+
+**Bugs corregidos:**
+| Bug | Archivo | Corrección |
+|-----|---------|------------|
+| Deadlock en `_save_to_db()` | `approval.py` | Removido `with _approval_lock` (lock no reentrante) |
+| Fixture faltante | `test_prompt_injection.py` | Añadido `@pytest.mark.parametrize` |
+| Underscore no matcheaba patrones | `guardrail_middleware.py` | `normalised_for_patterns = cleaned.replace("_", " ")` |
+
+**Archivos creados:**
+- `services/api/guardrail_middleware.py` — Guardrails HTTP + validate_upload_filename
+- `services/api/rate_limit_middleware.py` — Rate limiting fail-closed, default-deny, thread-safe
+- `mcps/approval.py` — MCP approval con persistencia, SSE, expiración
+- `tests/security/test_phase2_guards.py` — 76 tests (12 clases)
+
+**Archivos modificados:**
+- `services/api/routes/rfp.py` — validate_upload_filename
+- `mcps/tools.py` — require_write_approval en create_incident/update_incident_status
+- `tests/security/test_prompt_injection.py` — +3 tests
+
+**Tests de seguridad totales (Diciembre 2026):**
+| Suite | Tests | Estado |
+|-------|-------|--------|
+| `test_phase2_guards.py` (12 clases) | 76 | ✅ |
+| `test_prompt_injection.py` | 113 | ✅ |
+| Tests OWASP (6 archivos) | 40 | ✅ 39 pass, 1 skip |
+| **Total seguridad** | **229** | **✅** |
+
+### Auditoría OWASP Top 10 — Histórico (2026-12-01)
+
+**✅ COMPLETADO — 23 vulnerabilidades corregidas en 2 oleadas. 492 tests pass.**
+
+**Oleada 1**: require_role, frontend role guards, Redis auth, tests habilitados
+**Oleada 2**: RFP/Knowledge/RAG/Incidents/Tasks auth, CORS whitelist, Flower REDIS_PASSWORD
+**Corrección 4.26**: Import collision security module (eliminado `__init__.py` shadow)
+
 ### Notificaciones SSE en Tiempo Real — RFP Dashboard (2026-11-27 → Dic 2026)
 
 **✅ COMPLETADO — Sistema de notificaciones en tiempo real para tickets RFP vía Server-Sent Events.**
@@ -73,7 +143,7 @@
 5. Incorporación de 16 tests deterministas para cancelación, cierre de recursos y sincronización.
 
 **Tests WebSocket**:
-- `tests/pipelines/test_chat_websocket.py` — La documentación del Round 3 registra 51 tests: 35 originales y 16 adicionales.
+- `tests/pipelines/test_chat_websocket.py` — 146 tests (Round 3 registraba 51: 35 originales + 16 adicionales; posteriormente expandido a 146).
 - Cobertura de serialización, estado de sesión, pub/sub, gestión de sesiones, interrupciones, reconexión, autenticación y cancelación.
 
 **Limitaciones conocidas**:
@@ -648,7 +718,7 @@
 
 ### Telemetría: Fase 5 — Autenticación funcional para backoffice (2026-10-11)
 - **Problema detectado**: TinyDB sin usuarios (`data/process/suppliers_db.json` en `.gitignore`, nunca ejecutado seed). API principal (`main.py`) no arranca por SQLModel + Python 3.14. Servidor standalone sin auth.
-- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` / `adminpass456` y `test@healthcore.com` / `securepassword123`.
+- **Seed de usuarios**: `services/telemetry/seed_auth_users.py` — script autónomo que crea `admin@healthcore.com` y `test@healthcore.com` en TinyDB. Las contraseñas se obtienen de variables de entorno o se generan con `secrets.token_urlsafe()`. Sin contraseñas hardcodeadas.
 - **Módulo auth standalone**: `services/telemetry/auth_standalone.py` — bcrypt, JWT (jose), consultas TinyDB. Sin dependencia de `services/api/`.
 - **Endpoints en `server_standalone.py`**: `POST /auth/login` (login+JWT), `GET /auth/me` (perfil+rol+telemetry_user_id).
 - **Cadena completa verificada**: Navegador → Next.js proxy → `localhost:8000/auth/*` → 200 OK.
@@ -862,7 +932,7 @@
 - **Evaluación**: 8 queries de prueba en `data/eval/test-queries.json`. KPI: Recall@3 ≥ 80% → **100% (8/8) ✅**, Faithfulness 100%.
 - **Auditoría post-hoc (2026-11-11)**: 3 fallos detectados y corregidos: (1) Recall@3 sin evidencia — se creó `scripts/eval_rag_recall.py` y se documentó resultado en §8.1; (2) 3 documentos con solo 2 chunks — se ajustó CHUNK_MAX_CHARS 500→450 y CHUNK_MIN_CHARS 200→140, ahora todos tienen 3; (3) import incorrecto en page.tsx — corregido a `@/components/RagChat`. 26/26 tests siguen pasando.
 - **Qdrant**: v1.20.0, Docker puerto 6333, colección `healthcore_knowledge`, Cosine, 1024-dim, **12 puntos** (de 9). Usa `query_points()` (NO `search()`).
-- **Auth Standalone (`services/api/auth_standalone.py`)**: Servidor FastAPI ligero (puerto 8000) que provee `POST /auth/login` y `GET /auth/me` usando bcrypt + python-jose + TinyDB. No depende de SQLModel (evita crash Python 3.14). Token JWT 24h. Credenciales: `admin@healthcore.com` / `adminpass456`, `test@healthcore.com` / `securepassword123`.
+- **Auth Standalone (`services/api/auth_standalone.py`)**: Servidor FastAPI ligero (puerto 8000) que provee `POST /auth/login` y `GET /auth/me` usando bcrypt + python-jose + TinyDB. No depende de SQLModel (evita crash Python 3.14). Token JWT 24h. Credenciales: `admin@healthcore.com` (admin), `test@healthcore.com` (user). Contraseñas vía env vars o generadas con `secrets.token_urlsafe()`.
 - **Reporting API (`services/reporting/`)**: API FastAPI independiente (puerto 8001) con 3 endpoints JWT-protegidos para KPI mensuales, consulta de última ejecución y disparo manual del pipeline.
 - **Pipeline de datos (`data/pipelines/`)**: Diseño Prefect 3.8.8 (extract → transform → load) con flows, runner y run_store.
 - **Dashboard Reporting**: Página `uis/backoffice/app/reporting/page.tsx` con tabla de KPIs, protegida por JWT, proxy en next.config.ts.

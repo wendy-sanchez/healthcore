@@ -11,22 +11,23 @@ Flujo completo:
   5. Según la clasificación, se escribe en memoria, se rechaza, o se edita.
   6. Todo queda registrado en auditoría.
 
-Funciones públicas:
-  - auto_evaluate_proposal(question, answer, facts, tool_results, tool_errors)
-      → (answer_with_proposal, proposal_info o None)
-  - process_user_response(user_message)
-      → resultado del procesamiento de la propuesta pendiente
-  - build_memory_context(facts, question)
-      → contexto de memoria formateado para el prompt
+Correcciones aplicadas (Hito 8 · revisión integral):
+  - A: Aislamiento por usuario — todas las operaciones llevan ``user_id``.
+  - B: PHI protegido en logs/auditoría — sin texto completo, sin coincidencias,
+       sin mensajes de usuario en auditoría.
+  - D: Validación de edición antes de escritura, propuestas expiran.
+  - E: Protección contra prompt injection — ``build_memory_context()`` envuelve
+       hechos con marcadores de aislamiento.
+  - F: Integración con chat — ``user_id`` propagado desde ``session_manager``.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any
 
-from .classifier import IntentClassification, classify_user_intent
+from .classifier import classify_user_intent
 from .store import (
     _now,
     add_fact,
@@ -48,12 +49,37 @@ logger = logging.getLogger(__name__)
 # ── Categorías de hechos memorizables ───────────────────────────────
 MEMORIZABLE_CATEGORIES = ("operational", "incident_pattern", "staff_preference")
 
+# ── Marcadores de aislamiento para contexto de memoria (prompt injection) ──
+_MEMORY_START_MARKER = "---INICIO DE MEMORIA DEL AGENTE---"
+_MEMORY_END_MARKER = "---FIN DE MEMORIA DEL AGENTE---"
+
+# ── Tiempo máximo de vida de una propuesta pendiente (12 horas) ─────
+_MAX_PROPOSAL_AGE_HOURS = 12
+
+
+def _proposal_expired(proposal: dict[str, Any]) -> bool:
+    """Verifica si una propuesta pendiente ha expirado."""
+    from datetime import datetime, timezone, timedelta
+    proposed_at = proposal.get("proposed_at", "")
+    if not proposed_at:
+        return True
+    try:
+        proposed_dt = datetime.fromisoformat(proposed_at)
+        if proposed_dt.tzinfo is None:
+            proposed_dt = proposed_dt.replace(tzinfo=timezone.utc)
+        now_dt = datetime.now(timezone.utc)
+        age = now_dt - proposed_dt
+        return age.total_seconds() > _MAX_PROPOSAL_AGE_HOURS * 3600
+    except (ValueError, TypeError):
+        return True
+
 
 def _process_llm_proposal(
     llm_proposal: dict[str, Any],
     question: str,
     answer: str,
     facts: list[dict[str, Any]],
+    user_id: str = "",
 ) -> tuple[str, dict[str, Any] | None]:
     """Procesa y valida una propuesta de memoria generada por el LLM.
 
@@ -71,17 +97,17 @@ def _process_llm_proposal(
 
     # 1. Verificar duplicado
     if _is_duplicate(content, facts):
-        logger.info("Propuesta LLM descartada — ya existe en memoria (run_id=%s)", llm_proposal.get("run_id", "?"))
+        logger.info("Propuesta LLM descartada — ya existe en memoria (user=%s)", user_id or "?")
         return answer, None
 
     # 2. Validación PHI
-    phi_safe, phi_matches = validate_phi_safe(content)
+    phi_safe, _ = validate_phi_safe(content)
     if not phi_safe:
-        logger.warning("Propuesta LLM rechazada por PHI (%d coincidencias)", len(phi_matches))
+        logger.warning("Propuesta LLM rechazada por PHI (user=%s)", user_id or "?")
         _record_audit(
             event_type="phi_rejected",
             run_id="_llm_structured_",
-            proposal=None,
+            user_id=user_id,
             detail="Propuesta LLM rechazada por PHI",
         )
         rejection_msg = (
@@ -98,10 +124,8 @@ def _process_llm_proposal(
             "*Si se trata de un cambio operativo sin datos de paciente, "
             "por favor reformúlalo sin incluir información personal.*"
         )
-        phi_matches_count = len(phi_matches)
         return answer + rejection_msg, {
             "phi_rejected": True,
-            "phi_matches_count": phi_matches_count,
             "category": llm_proposal.get("category", "operational"),
         }
 
@@ -192,6 +216,7 @@ def auto_evaluate_proposal(
     tool_results: list[dict[str, Any]],
     tool_errors: list[str],
     llm_proposal: dict[str, Any] | None = None,
+    user_id: str = "",
 ) -> tuple[str, dict[str, Any] | None]:
     """Evalúa si la interacción actual contiene algo memorable.
 
@@ -208,6 +233,7 @@ def auto_evaluate_proposal(
         llm_proposal: Propuesta estructurada generada por el LLM en la misma
             llamada (desde generate_answer_with_memory). Si se proporciona,
             se prioriza sobre la heurística post-hoc.
+        user_id: Identificador del usuario para aislamiento.
 
     Returns:
         Tupla (answer_con_propuesta, proposal_info o None).
@@ -216,19 +242,15 @@ def auto_evaluate_proposal(
         Si la propuesta fue RECHAZADA POR PHI, answer_con_propuesta incluye
             un mensaje explícito al usuario explicando por qué no se puede
             recordar (requisito CONTEXT.md Hito8).
-
-    La propuesta NO se guarda directamente — solo se prepara para
-    mostrarse al usuario.  ``finalize_proposal()`` la escribe si el
-    usuario aprueba.
     """
     # Si ya hay una propuesta pendiente, no generar otra
-    if has_pending_proposal():
-        logger.info("Ya hay una propuesta pendiente — no se genera otra.")
+    if has_pending_proposal(user_id=user_id):
+        logger.info("Ya hay una propuesta pendiente — no se genera otra (user=%s).", user_id or "?")
         return answer, None
 
     # 0. Si el LLM ya proveyó una propuesta estructurada, priorizarla
     if llm_proposal is not None:
-        return _process_llm_proposal(llm_proposal, question, answer, facts)
+        return _process_llm_proposal(llm_proposal, question, answer, facts, user_id=user_id)
 
     # 1. Verificar si la interacción es candidata a generar propuesta (heurística)
     if not _should_evaluate(question, answer):
@@ -245,15 +267,13 @@ def auto_evaluate_proposal(
         return answer, None
 
     # 4. Validación PHI (doble chequeo)
-    phi_safe, phi_matches = validate_phi_safe(candidate["content"])
+    phi_safe, _ = validate_phi_safe(candidate["content"])
     if not phi_safe:
-        phi_count = len(phi_matches)
-        logger.warning("Propuesta auto-evaluada rechazada por PHI (%d coincidencias)", phi_count)
-        # Registrar en auditoría el rechazo PHI
+        logger.warning("Propuesta auto-evaluada rechazada por PHI (user=%s)", user_id or "?")
         _record_audit(
             event_type="phi_rejected",
             run_id="_auto_eval_",
-            proposal=None,
+            user_id=user_id,
             detail="Auto-evaluación rechazó propuesta por PHI",
         )
 
@@ -279,7 +299,6 @@ def auto_evaluate_proposal(
 
         return answer_rechazada, {
             "phi_rejected": True,
-            "phi_matches_count": len(phi_matches),
             "category": candidate["category"],
         }
 
@@ -655,6 +674,7 @@ def _is_duplicate(content: str, existing_facts: list[dict[str, Any]]) -> bool:
 
 def process_user_response(
     user_message: str,
+    user_id: str = "",
 ) -> dict[str, Any]:
     """Procesa la respuesta del usuario a una propuesta de memoria pendiente.
 
@@ -665,6 +685,7 @@ def process_user_response(
 
     Args:
         user_message: El mensaje completo del usuario.
+        user_id: Identificador del usuario para aislamiento.
 
     Returns:
         Dict con:
@@ -674,8 +695,8 @@ def process_user_response(
           - audit_entry: la entrada de auditoría registrada
           - classification: el IntentClassification
     """
-    # 1. Obtener propuesta pendiente
-    proposal = get_pending_proposal()
+    # 1. Obtener propuesta pendiente (aislada por usuario)
+    proposal = get_pending_proposal(user_id=user_id)
     if proposal is None:
         return {
             "resolution": "no_proposal",
@@ -685,8 +706,26 @@ def process_user_response(
             "classification": None,
         }
 
+    # 1b. Verificar expiración de la propuesta
+    if _proposal_expired(proposal):
+        logger.info("Propuesta pendiente expirada — limpiando (user=%s).", user_id or "?")
+        _record_audit(
+            event_type="expired",
+            run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
+            detail="Propuesta pendiente expirada por tiempo máximo.",
+        )
+        clear_pending_proposal(user_id=user_id)
+        return {
+            "resolution": "no_proposal",
+            "proposal": None,
+            "final_content": None,
+            "audit_entry": None,
+            "classification": None,
+        }
+
     # 2. Clasificar intención
-    classification: IntentClassification = classify_user_intent(user_message)
+    classification = classify_user_intent(user_message)
 
     result: dict[str, Any] = {
         "proposal": proposal,
@@ -695,38 +734,39 @@ def process_user_response(
 
     # 3. Ejecutar según intención
     if classification.intent == "approve":
-        # Escribir en memoria
         fact = add_fact(
             content=proposal["proposal"],
             category=proposal["category"],
-            source_run_id=proposal["source_run_id"],
+            source_run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
         )
         audit = _record_audit(
             event_type="approved",
-            run_id=proposal["source_run_id"],
-            proposal=proposal,
-            user_message=user_message,
+            run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
             classification=classification.intent,
-            detail=f"Propuesta aprobada por el usuario. Hecho creado (id={fact.get('id')}).",
+            detail=(
+                f"Propuesta aprobada por el usuario. "
+                f"Hecho creado (id={fact.get('id')})." if fact.get('id')
+                else "Propuesta aprobada por el usuario. Hecho creado."
+            ),
         )
-        clear_pending_proposal()
+        clear_pending_proposal(user_id=user_id)
         result["resolution"] = "approved"
         result["final_content"] = proposal["proposal"]
         result["audit_entry"] = audit
 
-        # Intentar consolidación si hay suficientes hechos
-        consolidate_memory(force=False)
+        consolidate_memory(force=False, user_id=user_id)
 
     elif classification.intent == "reject":
         audit = _record_audit(
             event_type="rejected",
-            run_id=proposal["source_run_id"],
-            proposal=proposal,
-            user_message=user_message,
+            run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
             classification=classification.intent,
             detail="Propuesta rechazada explícitamente por el usuario.",
         )
-        clear_pending_proposal()
+        clear_pending_proposal(user_id=user_id)
         result["resolution"] = "rejected"
         result["final_content"] = None
         result["audit_entry"] = audit
@@ -737,36 +777,32 @@ def process_user_response(
         #   explícitamente y se explica por qué no se puede recordar.
         #   La propuesta pendiente SE MANTIENE (no se limpia) para que el
         #   usuario pueda reformularla sin PHI.
+        #   No se incluye el texto del usuario ni las coincidencias PHI en
+        #   la auditoría (protección PHI en logs).
         audit = _record_audit(
             event_type="phi_rejected",
-            run_id=proposal["source_run_id"],
-            proposal=proposal,
-            user_message=user_message,
+            run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
             classification=classification.intent,
-            detail=(
-                f"Propuesta no guardada — el mensaje del usuario contiene PHI. "
-                f"Coincidencias: {classification.explanation}"
-            ),
+            detail="Respuesta del usuario contiene PHI — propuesta pendiente mantenida.",
         )
         result["resolution"] = "phi_rejected"
         result["final_content"] = None
         result["audit_entry"] = audit
 
     elif classification.intent == "edit":
-        # Usar la edición propuesta
         edit_text = classification.edit_text or proposal["proposal"]
-        # Validar PHI de la edición
-        phi_safe, phi_matches = validate_phi_safe(edit_text)
+        # Validar PHI de la edición ANTES de escribir (requisito D)
+        phi_safe, _ = validate_phi_safe(edit_text)
         if not phi_safe:
             audit = _record_audit(
                 event_type="phi_rejected",
-                run_id=proposal["source_run_id"],
-                proposal=proposal,
-                user_message=user_message,
+                run_id=proposal.get("source_run_id", "?"),
+                user_id=user_id,
                 classification=classification.intent,
-                detail=f"Edición del usuario rechazada por PHI: {phi_matches}",
+                detail="Edición del usuario rechazada por PHI — propuesta descartada.",
             )
-            clear_pending_proposal()
+            clear_pending_proposal(user_id=user_id)
             result["resolution"] = "discarded"
             result["final_content"] = None
             result["audit_entry"] = audit
@@ -774,42 +810,39 @@ def process_user_response(
             fact = add_fact(
                 content=edit_text,
                 category=proposal["category"],
-                source_run_id=proposal["source_run_id"],
+                source_run_id=proposal.get("source_run_id", "?"),
+                user_id=user_id,
             )
             audit = _record_audit(
                 event_type="approved",
-                run_id=proposal["source_run_id"],
-                proposal=proposal,
-                user_message=user_message,
+                run_id=proposal.get("source_run_id", "?"),
+                user_id=user_id,
                 classification=classification.intent,
-                detail=f"Propuesta editada por el usuario. Hecho creado (id={fact.get('id')}). Edición: {edit_text[:80]}",
+                detail=(
+                    f"Propuesta editada por el usuario. Hecho creado (id={fact.get('id')})."
+                    if fact.get('id')
+                    else "Propuesta editada por el usuario. Hecho creado."
+                ),
             )
-            clear_pending_proposal()
+            clear_pending_proposal(user_id=user_id)
             result["resolution"] = "edited"
             result["final_content"] = edit_text
             result["audit_entry"] = audit
 
-            consolidate_memory(force=False)
+            consolidate_memory(force=False, user_id=user_id)
 
     else:  # discard por defecto — mensaje no relacionado con la propuesta
-        # ❗ El mensaje del usuario no es una respuesta a la propuesta
-        # pendiente, sino una pregunta/información nueva.  Limpiamos la
-        # propuesta anterior (el usuario no se pronunció sobre ella) y
-        # devolvemos "unrelated" para que el mensaje fluya por el cauce
-        # normal (classify_query → answer → auto_evaluate_memory), donde
-        # será evaluado si merece una propuesta nueva.
         audit = _record_audit(
             event_type="unrelated",
-            run_id=proposal["source_run_id"],
-            proposal=proposal,
-            user_message=user_message,
+            run_id=proposal.get("source_run_id", "?"),
+            user_id=user_id,
             classification=classification.intent,
             detail=(
                 "Mensaje no relacionado con la propuesta pendiente — "
                 "propuesta anterior limpiada, mensaje redirigido a flujo normal."
             ),
         )
-        clear_pending_proposal()
+        clear_pending_proposal(user_id=user_id)
         result["resolution"] = "unrelated"
         result["final_content"] = None
         result["audit_entry"] = audit
@@ -822,17 +855,27 @@ def process_user_response(
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def build_memory_context(facts: list[dict[str, Any]] | None = None) -> str:
+def build_memory_context(
+    facts: list[dict[str, Any]] | None = None,
+    user_id: str = "",
+) -> str:
     """Construye un contexto de memoria formateado para incluir en el prompt.
+
+    Los hechos se envuelven con marcadores de aislamiento para evitar
+    prompt injection (requisito E). Si el LLM recibe contexto no confiable,
+    estos marcadores delimitan explícitamente los límites entre datos y
+    instrucciones.
 
     Args:
         facts: Lista de hechos (si es None, se obtienen de la BD).
+        user_id: Identificador del usuario para filtrar hechos.
 
     Returns:
-        String formateado con los hechos memorizados, o cadena vacía.
+        String formateado con los hechos memorizados envueltos en
+        marcadores de aislamiento, o cadena vacía.
     """
     if facts is None:
-        facts = get_all_facts()
+        facts = get_all_facts(user_id=user_id)
 
     if not facts:
         return ""
@@ -844,12 +887,17 @@ def build_memory_context(facts: list[dict[str, Any]] | None = None) -> str:
             "incident_pattern": "🔍",
             "staff_preference": "👤",
         }.get(fact.get("category", ""), "📌")
+        approved_at = fact.get("approved_at", "")
+        date_str = approved_at[:10] if approved_at and len(approved_at) > 9 else "?"
         lines.append(
             f"- {category_icon} {fact.get('content', '')} "
-            f"_(desde {fact.get('approved_at', '?')[:10]})_"
+            f"_(desde {date_str})_"
         )
 
-    return "\n".join(lines) + "\n\n"
+    body = "\n".join(lines) + "\n\n"
+
+    # Envolver con marcadores de aislamiento contra prompt injection
+    return f"{_MEMORY_START_MARKER}\n{body}{_MEMORY_END_MARKER}\n\n"
 
 
 def format_memory_confirmation(resolution: str, proposal: dict[str, Any] | None) -> str:
@@ -903,17 +951,18 @@ def format_memory_confirmation(resolution: str, proposal: dict[str, Any] | None)
     return ""
 
 
-def memory_status_summary() -> dict[str, Any]:
+def memory_status_summary(user_id: str = "") -> dict[str, Any]:
     """Devuelve un resumen del estado actual de la memoria.
+
+    Args:
+        user_id: Identificador del usuario para filtrar datos.
 
     Returns:
         Dict con estadísticas de la memoria.
     """
-    from .store import count_facts, get_pending_proposal, get_audit_log
-
-    facts = get_all_facts()
-    proposal = get_pending_proposal()
-    audit = get_audit_log(limit=5)
+    facts = get_all_facts(user_id=user_id)
+    proposal = get_pending_proposal(user_id=user_id)
+    audit = get_audit_log(user_id=user_id, limit=5)
 
     by_category: dict[str, int] = {}
     for f in facts:

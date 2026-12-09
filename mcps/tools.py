@@ -14,6 +14,14 @@ Incidents (lectura + escritura):
 Inventory (solo lectura — el servidor rechaza cualquier modificación):
   - get_product
   - list_products
+
+Seguridad:
+  - Las tools de escritura (create_incident, update_incident_status) requieren
+    aprobación humana explícita a través del módulo ``mcps.approval``.
+  - En producción, esto impide que el agente LangGraph realice operaciones
+    de escritura sin supervisión humana.
+  - Si la variable de entorno ``MCP_SKIP_APPROVAL=true``, se salta la
+    aprobación para entornos de desarrollo/test.
 """
 
 from __future__ import annotations
@@ -23,6 +31,8 @@ import os
 from typing import Any, Literal
 
 import httpx
+
+from mcps.approval import require_write_approval, record_approval_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +94,11 @@ def create_incident(
     origin: str,
     branch: str,
     reported_by: str | None = None,
+    _requested_by: str = "mcp-agent",
 ) -> dict[str, Any]:
     """Crea un nuevo incidente en el Incidents Manager.
+
+    REQUIERE aprobación humana explícita (a menos que MCP_SKIP_APPROVAL=true).
 
     Args:
         title: Título corto del incidente.
@@ -99,10 +112,36 @@ def create_incident(
                 miami_doral, orlando_east, tampa_bay, atlanta_midtown,
                 savannah, london_city, london_west, manchester_central).
         reported_by: Quién reporta (opcional).
+        _requested_by: Identificador de quién solicita la operación
+                       (uso interno, no expuesto al MCP).
 
     Returns:
-        El incidente creado con su ID asignado.
+        El incidente creado con su ID asignado, o un error de aprobación.
     """
+    # ── Verificar aprobación humana para operación de escritura ──
+    params = {
+        "title": title,
+        "description": description,
+        "category": category,
+        "origin": origin,
+        "branch": branch,
+    }
+    if reported_by:
+        params["reported_by"] = reported_by
+
+    approval = require_write_approval("create_incident", params, _requested_by)
+    if not approval["approved"]:
+        logger.info(
+            "create_incident bloqueada: requiere aprobación (id=%s)",
+            approval.get("id", "unknown"),
+        )
+        return {
+            "success": False,
+            "error": "approval_required",
+            "approval_id": approval.get("id"),
+            "message": approval.get("message", "Write operation requires human approval."),
+        }
+
     payload: dict[str, Any] = {
         "title": title,
         "description": description,
@@ -115,6 +154,7 @@ def create_incident(
 
     result = _call_incidents("POST", "/api/incidents", json=payload)
     if result["success"]:
+        record_approval_outcome(approval.get("id", "unknown"), "executed")
         return {"success": True, "incident": result["data"]}
     return {"success": False, "error": result["error"]}
 
@@ -183,8 +223,11 @@ def update_incident_status(
     ticket_id: int,
     status: str,
     comment: str | None = None,
+    _requested_by: str = "mcp-agent",
 ) -> dict[str, Any]:
     """Actualiza el estado de un incidente usando el endpoint de ciclo de vida.
+
+    REQUIERE aprobación humana explícita (a menos que MCP_SKIP_APPROVAL=true).
 
     Transiciones válidas:
       open → in_progress | discarded
@@ -196,10 +239,30 @@ def update_incident_status(
         ticket_id: Número de ticket.
         status: Nuevo estado (in_progress, resolved, discarded).
         comment: Comentario opcional sobre el cambio.
+        _requested_by: Identificador de quién solicita la operación
+                       (uso interno, no expuesto al MCP).
 
     Returns:
-        El incidente actualizado.
+        El incidente actualizado, o un error de aprobación.
     """
+    # ── Verificar aprobación humana para operación de escritura ──
+    params = {"ticket_id": ticket_id, "status": status}
+    if comment:
+        params["comment"] = comment
+
+    approval = require_write_approval("update_incident_status", params, _requested_by)
+    if not approval["approved"]:
+        logger.info(
+            "update_incident_status bloqueada: requiere aprobación (id=%s)",
+            approval.get("id", "unknown"),
+        )
+        return {
+            "success": False,
+            "error": "approval_required",
+            "approval_id": approval.get("id"),
+            "message": approval.get("message", "Write operation requires human approval."),
+        }
+
     payload: dict[str, Any] = {"status": status}
     if comment:
         payload["comment"] = comment
@@ -209,6 +272,7 @@ def update_incident_status(
         "PATCH", f"/api/incidents/{ticket_id}/status", json=payload
     )
     if result["success"]:
+        record_approval_outcome(approval.get("id", "unknown"), "executed")
         return {"success": True, "incident": result["data"]}
     return {"success": False, "error": result["error"]}
 

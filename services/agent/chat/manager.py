@@ -573,7 +573,11 @@ class ChatSessionManager:
             # ==================================================================
             try:
                 config = {"configurable": {"thread_id": session_id}}
-                initial_state = build_initial_state(question, run_id=session_id)
+                initial_state = build_initial_state(
+                    question,
+                    run_id=session_id,
+                    user_id=session.user_id,
+                )
                 initial_state["answer"] = validated_answer
                 initial_state["retrieved_chunks"] = chunks
                 await agent_graph.ainvoke(initial_state, config=config)

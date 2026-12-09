@@ -423,6 +423,7 @@ def _es_falso_positivo_aprobacion(text: str) -> bool:
 
 def classify_user_intent(
     user_message: str,
+    user_id: str = "",
 ) -> IntentClassification:
     """Clasifica la intención del usuario respecto a la propuesta pendiente.
 
@@ -449,6 +450,7 @@ def classify_user_intent(
 
     Args:
         user_message: El mensaje completo del usuario.
+        user_id: Identificador del usuario para aislamiento de propuesta.
 
     Returns:
         IntentClassification con la decisión estructurada.
@@ -460,8 +462,8 @@ def classify_user_intent(
             explanation="Mensaje vacío → se descarta por defecto.",
         )
 
-    # Verificar si hay propuesta pendiente
-    proposal = get_pending_proposal()
+    # Verificar si hay propuesta pendiente (aislada por usuario)
+    proposal = get_pending_proposal(user_id=user_id)
     if proposal is None:
         return IntentClassification(
             intent="no_proposal",
@@ -477,18 +479,16 @@ def classify_user_intent(
     # ════════════════════════════════════════════════════════════════
     # CONTEXT.md Hito8: si el mensaje del usuario contiene PHI,
     # debe rechazarse explícitamente, NO clasificarse como approve/reject/discard.
-    # Esto cubre casos como "El paciente Smith canceló su cita, apúntalo"
-    # (que contiene "apúntalo" pero también PHI) y
-    # "Dame la hora de la cita del paciente Johnson" (consulta con PHI).
-    phi_safe, phi_matches = validate_phi_safe(msg)
+    # El explanation NO incluye las coincidencias PHI concretas para no
+    # exponer PHI en logs/auditoría (requisito B).
+    phi_safe, _ = validate_phi_safe(msg)
     if not phi_safe:
         return IntentClassification(
             intent="phi_rejected",
             confidence=_CONFIDENCE_PHI_REJECTED,
             explanation=(
-                f"El mensaje del usuario contiene información de salud protegida (PHI). "
-                f"Coincidencias detectadas: {phi_matches}. "
-                f"Requisito HIPAA/UK GDPR: no puede almacenarse en memoria."
+                "El mensaje del usuario contiene información de salud protegida (PHI). "
+                "Requisito HIPAA/UK GDPR: no puede almacenarse en memoria."
             ),
         )
 

@@ -18,3 +18,5 @@ data/process/suppliers_db.json
 .env.*.local
 services/api/.env
 .venv-nightly/
+# Agent execution traces (contained per docs/security/traces-containment-strategy.md)
+services/agent/traces/

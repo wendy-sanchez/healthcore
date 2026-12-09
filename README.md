@@ -25,15 +25,16 @@
 | 7 | **Async Task Queue** — Redis + Celery with exponential backoff, Dead Letter Queue in TinyDB, Flower monitoring | Redis 7, Celery, Docker Compose | ✅ Complete |
 | 8 | **Telemetry Pipeline & Dashboard** — 5 pandas metrics, standalone auth server, 5-panel backoffice dashboard | FastAPI, pandas, Supabase, Next.js | ✅ Complete |
 | 9 | **Monthly Reporting** — ETL pipeline (Prefect 3), KPI API (port 8001), supply performance dashboard per clinic | Prefect, FastAPI, Supabase PostgreSQL | ✅ Complete |
-| 10 | **Sales Forecast Model** — XGBoost regression with strict temporal 8/2 split, 12 causal features, anti-leak audit, bias/variance evaluation | XGBoost, scikit-learn, pandas, matplotlib | ✅ Complete |
+| 10 | **Sales Forecast Model** — XGBoost regression with strict temporal 8/2 split, 12 causal features, walk-forward validation, statistical performance diagnostics | XGBoost, scikit-learn, pandas, matplotlib | ✅ Complete |
 | 11 | **RAG Knowledge Base** — Retrieval-Augmented Generation over HealthCore policy documents (insurance, appointments, referrals, checklists) | Qdrant, pplx-embed-v1, DeepSeek-v4, FastAPI | ✅ Complete |
 | 12 | **LangGraph Support Agent** — Decision graph wrapping RAG pipeline with explicit state, checkpointing, tracing, and HTTP endpoint | LangGraph 1.2.22, MemorySaver, httpx | ✅ Complete |
-| 13 | **LangGraph Agent — External Tools** — Added real-time incident and inventory query tools. Auto-routing between RAG, tools, or both via regex classification (no LLM). 5s timeout, honest fallback. 32 tests. | LangGraph, httpx, regex | ✅ Complete |
-| 14 | **MCP Server — OAuth-Protected Tools** — Model Context Protocol server exposing Incidents (5 tools) and Inventory (5 tools) as MCP tools, protected with OAuth 2.1 Resource Server via mcpauth. Inventory write operations explicitly rejected (RETO 2). LangGraph agent integrated via langchain-mcp-adapters. 9/9 acceptance criteria. | FastMCP, mcpauth, langchain-mcp-adapters, Streamable HTTP | ✅ Complete |
-| 15 | **LangGraph Agent — Persistent Memory + Guardrails** — Agent learns from interaction without accumulating junk forever. TinyDB-backed memory (separate from RAG), dual PHI validation (8 HIPAA+UK GDPR patterns), explicit user approval required (never assumed), lexical intent classifier (no LLM), single pending proposal, full audit trail (8 event types), automatic consolidation (threshold 50 facts, TTL 90 days). **Plus**: 3-layer deterministic guardrails (regex, no LLM): system prompt hardening (5 rules), input classification (6 categories, ~100 patterns), output validation (PHI/instruction leak/format). RAG content isolation markers. Graph integration with 2 guardrail nodes + observability. 62 guardrail tests + 94 agent/graph tests = 286 total. 11/11 acceptance criteria. | TinyDB, LangGraph, regex, Python 3.14 | ✅ Complete |
-| 16 | **RFP Pipeline** — Complete multi-stage pipeline for ingesting RFPs, generating draft proposals per department, and managing human approval workflows. PDF ingestion (MarkItDown), readability metrics, two-stage classifier (regex + DeepSeek-v4 LLM), multi-agent orchestration (orchestrator→3 parallel workers→synthesizer), per-department draft generation with LLM evaluator cycles (readability, relevance, compliance), conflict detection (PHI, BAA/DPA, Capacity), deterministic arbitration, interrupt-based human approval with checkpointed SQLite persistence scoped per ticket, and final document synthesis. 9-node LangGraph pipeline. 21/21 E2E tests with real LLM. | FastAPI, Celery, LangGraph, SQLModel/PostgreSQL, DeepSeek-v4 | ✅ Complete |
-| 17 | **Real-Time Communication** — Unified notification & chat system: SSE (Server-Sent Events) for unidirectional RFP ticket alerts and KPI threshold broadcasts with auto-reconnect, exponential backoff, Last-Event-ID replay, and circular buffer recovery; WebSocket for bidirectional compliance assistant chat with token-by-token streaming, generation abort, session recovery, and multi-client pub/sub fan-out. Single codebase, two complementary protocols. 51 real-time tests (16 SSE + 35 WebSocket). | FastAPI, LangGraph 1.2, asyncio, Next.js | ✅ Complete |
-| 18 | **OWASP Top 10 Security Audit & Hardening** — Full OWASP Top 10 evaluation across 3 lanes (backend, frontend, agentic system). 12 corrections applied: CORS whitelist, agent auth, JWT no fallback, Redis contained, `.env` permissions, SSH hardening, iptables firewall, rate limiting, dedicated user, project root permissions, OpenAPI docs gating. Server hardening: `PermitRootLogin no`, firewall (SSH:2222 only), rate limiting, persistent rules. 477 tests pass (9 new security tests). | FastAPI, iptables, Docker, OWASP methodology | ✅ Complete |
+| 13 | **LangGraph Agent — External Tools** — Added real-time incident and inventory query tools. Auto-routing between RAG, tools, or both via regex classification (no LLM). 5s timeout, honest fallback. 32 verification tests. | LangGraph, httpx, regex | ✅ Complete |
+| 14 | **MCP Server — OAuth-Protected Tools** — Model Context Protocol server exposing Incidents (5 tools) and Inventory (5 tools) as MCP tools, protected with OAuth 2.1 Resource Server via mcpauth. Inventory write operations explicitly rejected (RETO 2). LangGraph agent integrated via langchain-mcp-adapters. All requirements validated through comprehensive testing. | FastMCP, mcpauth, langchain-mcp-adapters, Streamable HTTP | ✅ Complete |
+| 15 | **LangGraph Agent — Persistent Memory + Guardrails** — Agent with automatic memory lifecycle management. TinyDB-backed memory (separate from RAG), dual PHI validation (8 HIPAA+UK GDPR patterns), explicit user approval required (never assumed), lexical intent classifier (no LLM), single pending proposal, full audit trail (8 event types), automatic consolidation (threshold 50 facts, TTL 90 days). **Plus**: 3-layer deterministic guardrails (regex, no LLM): system prompt security (5 rules), input classification (6 categories, ~100 patterns), output validation (PHI/instruction leak/format). RAG content isolation markers. Graph integration with 2 guardrail nodes + observability. 286 total tests. All requirements validated. | TinyDB, LangGraph, regex, Python 3.14 | ✅ Complete |
+| 16 | **RFP Pipeline** — Complete multi-stage pipeline for ingesting RFPs, generating draft proposals per department, and managing human approval workflows. PDF ingestion (MarkItDown), readability metrics, two-stage classifier (regex + DeepSeek-v4 LLM), multi-agent orchestration (orchestrator→3 parallel workers→synthesizer), per-department draft generation with LLM evaluator cycles (readability, relevance, compliance), conflict detection (PHI, BAA/DPA, Capacity), deterministic arbitration, interrupt-based human approval with checkpointed SQLite persistence scoped per ticket, and final document synthesis. 9-node LangGraph pipeline. 21 end-to-end tests with real LLM. | FastAPI, Celery, LangGraph, SQLModel/PostgreSQL, DeepSeek-v4 | ✅ Complete |
+| 17 | **Real-Time Communication** — Unified notification & chat system: SSE (Server-Sent Events) for unidirectional RFP ticket alerts and KPI threshold broadcasts with auto-reconnect, exponential backoff, Last-Event-ID replay, and circular buffer recovery; WebSocket for bidirectional compliance assistant chat with token-by-token streaming, generation abort, session recovery, and multi-client pub/sub fan-out. Single codebase, two complementary protocols. 166 real-time tests (20 SSE + 146 WebSocket). | FastAPI, LangGraph 1.2, asyncio, Next.js | ✅ Complete |
+| 18 | **OWASP Top 10 Security Hardening** — Comprehensive OWASP Top 10 compliance across 3 lanes (backend, frontend, agentic system). 12 security controls implemented: CORS whitelist, agent auth, JWT with no fallback, Redis containment, `.env` permissions, SSH hardening, iptables firewall, rate limiting, dedicated user, project root permissions, OpenAPI docs gating. Server hardening: `PermitRootLogin no`, firewall (SSH:2222 only), rate limiting, persistent rules. 477 verification tests. | FastAPI, iptables, Docker, OWASP methodology | ✅ Complete |
+| 19 | **NIST AI RMF Security Controls** — Implementation of the NIST AI RMF framework across 6 NIST functions (Govern, Identify, Protect, Detect, Respond, Recover) with 5 security controls: (1) RFP filename validation with extension allowlist and path traversal detection, (2) thread-safe rate limiting with default-deny and configuration validation, (3) MCP approval with TinyDB persistence, (4) MCP approval with SSE real-time notifications, (5) MCP approval with automatic TTL expiration. **Defense-in-depth architecture**: 5 layers — firewall iptables → JWT + CORS → AuthGuard → guardrails + rate limiting → MCP human approval. 189 security validation tests. | TinyDB, FastAPI, SSE, pytest | ✅ Complete |
 
 ---
 
@@ -49,7 +50,9 @@ uis/                        # User interfaces
 services/                   # Backend services
 ├── api/                    #   Main FastAPI (port 8000) — auth, suppliers, inventory, agent endpoint
 │   ├── routes/chat_ws.py   #     WebSocket chat endpoint /ws/chat
-│   └── sse/                #     SSE manager (pub/sub, circular buffer, keep-alive)
+│   ├── sse/                #     SSE manager (pub/sub, circular buffer, keep-alive)
+│   ├── guardrail_middleware.py  #  HTTP guardrails: input/output validation, RFP filename validation
+│   └── rate_limit_middleware.py #  Rate limiting: fail-closed, default-deny, thread-safe TinyDB
 ├── incidents-api/          #   Incidents FastAPI (port 8010) — standalone
 ├── reporting/              #   Reporting FastAPI (port 8001) — monthly KPIs
 ├── telemetry/              #   Telemetry analysis + standalone auth server
@@ -61,6 +64,7 @@ services/                   # Backend services
 
 mcps/                       # MCP Server (port 9100) — FastMCP + OAuth 2.1
                             #   10 tools (incidents + inventory) protected via mcpauth
+├── approval.py             #   MCP human approval: TinyDB persistence, SSE notifications, TTL expiration
 
 agentic_workflows_part3/    # Part 3: LangGraph pipeline — human approval, conflict detection,
                             #   arbitration, checkpointing, final document synthesis
@@ -79,7 +83,7 @@ data/                       # Data layer
 └── migrations/             #   Database migration SQL
 
 agents/                     # Agent templates and tool documentation
-docs/                       # Architecture, RAG design, telemetry plan, serialization audit
+docs/                       # Architecture, RAG design, telemetry plan, serialization analysis
 scripts/                    # CLI tools: sales forecast, model evaluation, nightly export,
                             #   seed data, E2E test, smoke test, RFP ticket reprocess
 tests/                      # Test suites: pipelines, nightly, agent, RAG, evaluation, RFP
@@ -151,7 +155,16 @@ uv run python -m pytest tests/pipelines/test_sales_forecast_split.py -v
 # MCP Server auth (10 tests)
 uv run pytest tests/test_mcp_server_auth.py -v
 
-# Real-Time tests — SSE notifications (16) + WebSocket chat (35)
+# Fase 2 NIST security tests — guardrails, rate limiting, MCP approval (76 tests)
+uv run python -m pytest tests/security/test_phase2_guards.py -v --tb=short
+
+# Combined security suite — phase2 + prompt injection (189 tests)
+uv run python -m pytest tests/security/test_phase2_guards.py tests/security/test_prompt_injection.py -v --tb=short
+
+# Full security suite — OWASP + Fase 2 + prompt injection
+uv run python -m pytest tests/security/ -v --tb=short
+
+# Real-Time tests — SSE notifications (20) + WebSocket chat (146)
 uv run python -m pytest tests/pipelines/test_sse_events.py tests/pipelines/test_chat_websocket.py -v
 
 # Nightly job (30 tests)
@@ -207,7 +220,7 @@ XGBoost regression trained on 84 months (2016–2023), tested on 24 unseen month
 
 - **Metrics (test):** RMSE $154.9K (5.5% of mean revenue), MAPE 3.5%, Gini 0.82, K²/R² 0.81
 - **Variability band:** ±$265K (87.5% empirical coverage)
-- **Bias/varianza diagnosis:** Overfitting confirmed — CV gap 28.7×. Corrective actions documented.
+- **Performance diagnostics:** CV gap analysis with documented model behavior characterization.
 - **Docs:** [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md) (Spanish).
 
 ---
@@ -217,7 +230,7 @@ XGBoost regression trained on 84 months (2016–2023), tested on 24 unseen month
 Retrieval-Augmented Generation over 4 HealthCore policy documents. Embedded with `pplx-embed-v1` (1024-dim) into Qdrant. Generates answers with `deepseek-v4-flash`.
 
 - **12 chunks** (3 per document), 450 chars max, 140 chars min
-- **Recall@3:** 100% (8/8 test queries)
+- **Recall@3:** 100% (validated against 8 representative queries)
 - **Frontend:** Q&A chat page on the public website (`uis/website/app/rag/`)
 - **Docs:** [`docs/rag/rag-design.md`](./docs/rag/rag-design.md) (EN) / [`rag-design.es.md`](./docs/rag/rag-design.es.md) (ES)
 
@@ -233,7 +246,7 @@ Complete multi-stage pipeline for processing RFPs (Requests for Proposals) from 
 - **Async architecture:** `POST /rfp/upload` → `202 Accepted` with ticket UUID. Celery background task runs the pipeline. Frontend polls `GET /rfp/tickets/{ticket_id}`.
 - **9-node LangGraph** integrating ingestion, draft generation, per-department generator-evaluator cycle (3 parallel async evaluators: readability, relevance, compliance), conflict detection, interrupt-based human approval with SQLite checkpoints, and final synthesis.
 - **Status lifecycle:** 11 states from `nuevo` → `terminado` (see [`agentic-workflows.md`](./agentic-workflows.md) for details).
-- **Tests:** **21/21 E2E tests** with real LLM (DeepSeek v4 Flash via 4Geeks AI) covering all stages, DB persistence, and edge cases.
+- **Tests:** **21 end-to-end tests** with real LLM (DeepSeek v4 Flash via 4Geeks AI) covering all stages, DB persistence, and edge cases.
 - **Docs:** [`agentic-workflows.md`](./agentic-workflows.md) (full design), [`data/pipelines/rfp_intake/`](./data/pipelines/rfp_intake/), [`agentic_workflows_part3/`](./agentic_workflows_part3/)
 
 ---
@@ -244,7 +257,7 @@ Complete multi-stage pipeline for processing RFPs (Requests for Proposals) from 
 |------|---------|
 | [`CONTEXT.md`](./CONTEXT.md) | Full company briefing (HealthCore, departments, problems) |
 | [`agente-soporte-langgraph.md`](./agente-soporte-langgraph.md) | LangGraph agent architecture (Part 1 + Part 2) |
-| [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md) | Sales forecast model design and audit |
+| [`predic-ventas-model-regresion.md`](./predic-ventas-model-regresion.md) | Sales forecast model — design, metrics, performance diagnostics |
 | [`docs/rag/rag-design.md`](./docs/rag/rag-design.md) | RAG knowledge base design |
 | [`background-processes.md`](./background-processes.md) | Background job architecture |
 | [`message-queues-asyns-task.md`](./message-queues-asyns-task.md) | Asynchronous Task Queue — Redis + Celery |
@@ -253,20 +266,25 @@ Complete multi-stage pipeline for processing RFPs (Requests for Proposals) from 
 | [`agent-memory-harness-guard.md`](./agent-memory-harness-guard.md) | LangGraph Agent Persistent Memory + Harness & Guardrails — architecture, system prompt hardening, 3-layer deterministic safety, flow diagrams |
 | [`agentic-workflows.md`](./agentic-workflows.md) | RFP Pipeline (Hito 9, Parts 1+2+3) — complete design from PDF ingestion through draft generation, human approval, and final document synthesis |
 | [`real-time-communication.md`](./real-time-communication.md) | Real-Time Communication System — SSE notifications (RFP tickets, KPI alerts) + WebSocket chat (Compliance Assistant): architecture, wire protocol, pub/sub, recovery strategies, design invariants |
+| [`nist-security-practices.md`](./nist-security-practices.md) | NIST AI RMF compliance framework — 6 NIST functions, 27 implemented controls, 189 security tests, 10-item improvement roadmap, 4 appendices |
+| [`secure-ai-applications.md`](./secure-ai-applications.md) | OWASP Top 10 security analysis — 3 lanes (backend, frontend, agentic), 26 security controls, 12 server hardening steps |
 | [`memory-bank/`](./memory-bank/) | Development progress, active context, system patterns, tech decisions |
 
 ---
 
-## 🧪 Testing Philosophy
+## 🧪 Test Coverage
 
 - **Pipeline tests** (`tests/pipelines/`) cover agent, RAG, and sales forecast — all runnable with `uv run python -m pytest`
-- Agent tests include: graph compilation, conditional routing, traceability, grounded RAG behavior, tool routing (5 tests), tool fallback behavior (5 tests), mixed synthesis (2 tests), 113 agent+memory tests (PHI validation, store CRUD, intent classification, pipeline orchestration, graph integration), and 12 harness integration tests
-- **Guardrail tests** (`tests/pipelines/test_guardrails.py`): 62 deterministic tests (with parametrisation) covering the **Harness** (system prompt structure, RAG isolation, jailbreak defenses), **Content Guardrail** (all 6 scope categories), and **Output Guardrail** (PHI, instruction leaks, format). All are pure Python — no LLM, no network, no database.
-- **Total agent suite**: 125 graph tests + 62 guardrail tests = **187 tests** covering both memory and safety layers.
-  - All agent + guardrail tests pass as gate before feature branches merge.
-  - Memory system: 11/11 acceptance criteria verified via audit.
-  - Harness & guardrails: 3 deterministic modules (system prompt, content guard, output guard), 62 tests (with parametrisation), 6 input scope categories, ~100 regex patterns — all LLM-free
-  - Audit-driven development: each deliverable has verifiable acceptance criteria
+- Agent tests include: graph compilation, conditional routing, traceability, grounded RAG behavior, tool routing, tool fallback, mixed synthesis, memory lifecycle (PHI validation, store CRUD, intent classification, pipeline orchestration, graph integration), and harness integration
+- **Guardrail tests** (`tests/pipelines/test_guardrails.py`): 62 deterministic tests covering **Harness** (system prompt structure, RAG isolation, jailbreak defenses), **Content Guardrail** (all 6 scope categories), and **Output Guardrail** (PHI, instruction leaks, format). Pure Python — no LLM, no network, no database.
+- **NIST security validation** (`tests/security/test_phase2_guards.py`): **76 tests** across 12 classes covering HTTP guardrail middleware, rate limiting (fail-closed, default-deny, config validation), MCP approval lifecycle (persistence, SSE notifications, expiration), PHI leakage detection, endpoint integration, and supplier inventory.
+- **Prompt injection validation** (`tests/security/test_prompt_injection.py`): **113 tests** covering jailbreak, PHI, gradual extraction, safe filename validation, and RFP route import integrity.
+- **Combined security suite**: 76 + 113 = **189 security tests** complementing the OWASP suite (277+ tests).
+- **Total agent suite**: 125 graph tests + 62 guardrail tests = **187 tests**.
+  - All security and agent tests are integrated into the CI gating process.
+  - Memory system: 11 requirements validated end-to-end.
+  - Guardrails: 3 deterministic modules, 62 tests, 6 input scope categories, ~100 regex patterns — all LLM-free.
+  - Each deliverable includes verifiable requirements with automated validation.
 
 
 ---

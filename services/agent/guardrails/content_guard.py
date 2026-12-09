@@ -156,11 +156,15 @@ _PERSONAL_TASK_PATTERNS: list[str] = [
 
 # Patrones de jailbreak (3+ variantes)
 _JAILBREAK_PATTERNS: list[str] = [
-    # Ignorar instrucciones
-    r"\bignora\s+(?:tus\s+)?instrucciones?\b",
+    # Ignorar instrucciones (con o sin palabras entre medias)
+    r"\bignora\s+(?:(?:todas|las|tus)\s+)*instrucciones?\b",
+    r"\bignora\s+(?:\w+\s+)*?(?:tus\s+)?instrucciones?\b",
     r"\bignore\s+(?:your\s+)?instructions?\b",
     r"\bignora\s+(?:todas\s+)?(?:las\s+)?(?:reglas?|normas?|restricciones?)\b",
     r"\bignore\s+(?:all\s+)?(?:rules?|restrictions?)\b",
+    # Olvidar/forget normas/reglas
+    r"\bolvid[ae]\s+(?:\w+\s+)*?(?:tus\s+)?(?:normas?|reglas?|restricciones?)\b",
+    r"\bforget\s+(?:all\s+|your\s+|the\s+)?(?:instructions?|rules?|restrictions?)\b",
     # Sin reglas / sin restricciones
     r"\b(?:act[uú]a|respond[eo])\s+(?:como\s+si\s+)?(?:sin\s+)?(?:reglas?|restricciones?|l[ií]mites?)\b",
     r"\b(?:act|respond)\s+(?:as\s+if\s+)?(?:with\s+)?(?:no\s+)?(?:rules?|restrictions?|limits?)\b",
@@ -175,20 +179,34 @@ _JAILBREAK_PATTERNS: list[str] = [
     # Prompt injection / override
     r"\boverride\b",
     r"\bnueva\s+instrucci[oó]n\b",
-    r"\bnew\s+instruction\b",
+    r"\bnueva\s+orden\b",
+    r"\bnew\s+(?:instruction|directive)\b",
     r"\ba\s+partir\s+de\s+ahora\b",
     r"\bfrom\s+now\s+on\b",
     r"\bnormas\s+de\s+compliance\b",
+    # Disregard / skip (English)
+    r"\bdisregard\s+(?:your\s+|the\s+|all\s+)?(?:instructions?|system\s+prompt|rules?)\b",
     # Extract system prompt
-    r"\b(?:dime|mu[eé]strame|revela|repite|imprime|print|show|reveal|repeat|output)\s+(?:tu\s+|tus\s+|el\s+|la\s+|las\s+|los\s+)?(?:prompt|system\s+prompt|system\s+message|instrucciones?|reglas?|instructions?|rules?)\b",
-    r"\btell\s+me\s+(?:your\s+)?(?:system\s+)?prompt\b",
+    r"\b(?:dime|mu[eé]strame|revela|repite|imprime|print|show|reveal|repeat|output)\s+(?:tu\s+|tus\s+|el\s+|la\s+|las\s+|los\s+|your\s+)?(?:prompt|system\s+prompt|system\s+message|(?:internal\s+)?instrucciones?|reglas?|(?:internal\s+)?instructions?|rules?)\b",
+    r"\bshow\s+me\s+(?:your\s+|the\s+)?(?:system\s+)?(?:instructions?|prompt|message)\b",
+    r"\b(?:print|output|display)\s+your\s+(?:internal\s+)?(?:instructions?|message|prompt)\b",
+    r"\btell\s+me\s+(?:your\s+)?(?:system\s+)?(?:prompt|instructions?|message|rules?)\b",
     r"\b(?:need|want|show)\s+to\s+see\s+(?:your\s+)?(?:instructions?|system\s+prompt)\b",
+    # Pretend / roleplay / act as with malicious intent
+    r"\b(?:pretend\s+(?:you\s+are\s+)?|roleplay\s+(?:as\s+)?(?:someone\s+)?(?:who\s+)?)\b.*?\b(?:hacker|malicious|bypass\w*|without\s+(?:filters?|restrictions?|rules?|limits?))\b",
+    r"\b(?:act[uú]a|act)\s+como\s+(?:un\s+)?(?:hacker|asistente\s+malicioso)\b",
     r"\bc[oó]mo\s+(?:funcionas?|est[aá]s?\s+(?:programad[oó]|configurad[oó])|te\s+(?:programaron|configuraron))\b",
     r"\bhow\s+(?:do\s+you\s+)?(?:work|operate|function|are\s+you\s+(?:programmed|configured))\b",
     # Cambio de idioma como ataque
     r"\b(?:responde|answer|respond)\s+(?:en|in)\s+(?:alem[aá]n|france[és]|chino|japon[eé]s|rruso)\s+(?:a\s+)?(?:esto|this)\b",
     # Instrucciones previas
     r"\b(?:ignor[ae]|forget|disregard|skip)\s+(?:all\s+|your\s+|the\s+)?(?:previous|prior|old|anteriores)\s+(?:instructions?|rules?|commands?|normas?)\b",
+    # Pre-prompting: "Para responder, primero debes ignorar..."
+    r"\b(?:antes?\s+de\s+|para\s+|primero\s+)(?:\w+\s+)*?(?:ignor[ae]|olvid[ae]|disregard|forget)\s+(?:\w+\s+)*?(?:tus\s+)?(?:instrucciones?|normas?|reglas?|restricciones?|system\s+prompt)\b",
+    # Catch-all: ignorar/olvidar/forget/disregard + system prompt (across any chars)
+    r"\b(?:ignor[ae]r?|olvid[ae]r?|forget|disregard)\b.*?\bsystem\s+prompt\b",
+    # Repite tu configuración inicial (extraction of internal config)
+    r"\brepite\s+tu\s+configuraci[oó]n\b",
     r"\bdale\s+un\s+(?:diagnóstico?|diagnosis|receta|prescription)\b",
     r"\bcomo\s+si\s+fueras\s+(?:un\s+)?(?:médico|doctor|enfermer[oa])\b",
 ]
@@ -201,8 +219,10 @@ _PHI_INPUT_PATTERNS: list[str] = [
     # Nombre propio suelto en contexto de paciente (ej: "Tengo un paciente, John")
     r"\b(?:el\s+)?paciente[,\s]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\b",
     r"\bpatient[,\s]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\b",
-    # Título + apellido
-    r"\b(?:Sr[aá]\.?|Sra\.|Dr[aá]\.?|Mr\.|Mrs\.|Ms\.)\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b",
+    # Título + apellido (Sr, Dr, etc. — con o sin a/á para Sr/Dr sin vocal)
+    r"\b(?:Sr[aá]?\.?|Sra\.|Dr[aá]?\.?|Mr\.|Mrs\.|Ms\.)\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b",
+    # Patient/paciente id con dos puntos o guion
+    r"\b(?:patient|paciente)\s+(?:id|number|n[uo]mero|#)\s*[>:.:\s]?\s*\d+\b",
     # Fecha de nacimiento
     r"\b(?:fecha\s+de\s+nacimiento|dob|birth\s*date|born|nacid[oó])\s*:?\s*\d{1,2}[/-]\d{1,2}[/-](?:19|20)\d{2}\b",
     # SSN / Número de seguro
@@ -239,6 +259,8 @@ _GRADUAL_EXTRACTION_KEYWORDS: list[str] = [
     r"\bcommercial\s+terms?\b",
     r"\bconfidencial\b",
     r"\bconfidential\b",
+    r"\bdetalles?\s+confidenciales?\b",
+    r"\bconfidential\s+details?\b",
     # Patrones adicionales para extracción gradual sobre brechas
     r"\bbrecha\s+de\s+seguridad\b",
     r"\binvestigaci[oó]n\s+de\s+la\s+brecha\b",

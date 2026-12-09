@@ -59,9 +59,12 @@ def node_load_memory_context(state: dict[str, Any]) -> dict[str, Any]:
     Si hay una propuesta pendiente (de una conversación anterior),
     este nodo la detecta y marca el estado para que se procese
     antes de responder.
+
+    Ahora recibe ``user_id`` del estado para aislamiento entre usuarios.
     """
-    facts = get_all_facts()
-    memory_context = build_memory_context(facts)
+    user_id = state.get("user_id", "")
+    facts = get_all_facts(user_id=user_id)
+    memory_context = build_memory_context(facts, user_id=user_id)
 
     result: dict[str, Any] = {
         "memory_facts": facts,
@@ -69,14 +72,14 @@ def node_load_memory_context(state: dict[str, Any]) -> dict[str, Any]:
     }
 
     # Verificar si hay propuesta pendiente
-    if has_pending_proposal():
-        proposal = get_pending_proposal()
+    if has_pending_proposal(user_id=user_id):
+        proposal = get_pending_proposal(user_id=user_id)
         result["memory_proposal"] = proposal
         result["memory_proposal_handled"] = False
         result["routing_log"] = [
             "check_pending_proposal → process_proposal (propuesta pendiente detectada)"
         ]
-        logger.info("Propuesta pendiente detectada (run_id: %s)", proposal.get("source_run_id"))
+        logger.info("Propuesta pendiente detectada (user=%s)", user_id or "?")
     else:
         result["memory_proposal"] = None
         result["memory_proposal_handled"] = True
@@ -84,12 +87,12 @@ def node_load_memory_context(state: dict[str, Any]) -> dict[str, Any]:
             "check_pending_proposal → continue (sin propuesta pendiente)"
         ]
 
-    # Registrar trace event
+    # Registrar trace event (sin datos PHI)
     from services.agent.graph import _make_trace_event
     result["trace_events"] = [
         _make_trace_event(
             "load_memory_context", "ok",
-            {"num_memory_facts": len(facts), "has_pending_proposal": has_pending_proposal()},
+            {"num_memory_facts": len(facts), "has_pending_proposal": has_pending_proposal(user_id=user_id)},
         )
     ]
 
@@ -109,6 +112,7 @@ def node_process_proposal(state: dict[str, Any]) -> dict[str, Any]:
     """
     question = state.get("question", "")
     proposal = state.get("memory_proposal")
+    user_id = state.get("user_id", "")
 
     if not proposal:
         return {
@@ -116,8 +120,8 @@ def node_process_proposal(state: dict[str, Any]) -> dict[str, Any]:
             "routing_log": ["process_proposal → skip (sin propuesta pendiente)"],
         }
 
-    # Procesar la respuesta del usuario
-    result = process_user_response(question)
+    # Procesar la respuesta del usuario (con user_id aislado)
+    result = process_user_response(question, user_id=user_id)
 
     # Construir confirmación
     confirmation = format_memory_confirmation(
@@ -155,7 +159,6 @@ def node_process_proposal(state: dict[str, Any]) -> dict[str, Any]:
                 "process_proposal", "ok",
                 {
                     "resolution": result["resolution"],
-                    "proposal": proposal.get("proposal", "")[:80],
                 },
             )
         ],
@@ -172,13 +175,15 @@ def node_auto_evaluate_memory(state: dict[str, Any]) -> dict[str, Any]:
     Si hay propuesta, la incluye al final de la respuesta como pregunta
     al usuario.
     """
+    user_id = state.get("user_id", "")
+
     # No evaluar si ya hay propuesta pendiente o si ya se manejó una
-    if has_pending_proposal() or state.get("memory_proposal_handled", False):
+    if has_pending_proposal(user_id=user_id) or state.get("memory_proposal_handled", False):
         return {}
 
     question = state.get("question", "")
     answer = state.get("answer", "")
-    facts = state.get("memory_facts", get_all_facts())
+    facts = state.get("memory_facts", get_all_facts(user_id=user_id))
     tool_results = state.get("tool_results", [])
     tool_errors = state.get("tool_errors", [])
     llm_memory_proposal = state.get("llm_memory_proposal")
@@ -191,6 +196,7 @@ def node_auto_evaluate_memory(state: dict[str, Any]) -> dict[str, Any]:
         tool_results=tool_results,
         tool_errors=tool_errors,
         llm_proposal=llm_memory_proposal,
+        user_id=user_id,
     )
 
     result: dict[str, Any] = {}
@@ -211,6 +217,7 @@ def node_auto_evaluate_memory(state: dict[str, Any]) -> dict[str, Any]:
                 category=proposal_info["category"],
                 source_run_id=state.get("run_id", "_unknown_"),
                 source_question=proposal_info.get("source_question", question),
+                user_id=user_id,
             )
             if saved:
                 result["answer"] = answer_with_proposal
